@@ -26,6 +26,7 @@ DEFAULTS: dict = {
         "hide_fullscreen": False,
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,
+        "collapse_out_ms": 140,       # [BW16] 移出窗口后多久收起(140ms, 对所有模式生效)
         "exclude_from_capture": False,
         "blur_fps": 8,
         "scale": 1.0,

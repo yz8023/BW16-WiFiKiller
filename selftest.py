@@ -49,6 +49,8 @@ def run_selftest(app, ctx) -> int:
 
     OUT.mkdir(parents=True, exist_ok=True)
     island = ctx.island
+    from wisland.core.config import cfg as _cfg
+    _cfg.set("island.collapse_out_ms", 99999999)   # 自测期间禁用"移出收起"(专项块里临时开测)
     flasher = ctx.flasher
 
     # 让岛展开: expand_mode=always, 等弹簧收束
@@ -285,15 +287,23 @@ def run_selftest(app, ctx) -> int:
         for _ in range(5):
             app.processEvents()
             _t.sleep(0.02)
-    _m0 = island.expand_mode()
-    island.set_expand_mode("hover")          # 图钉常驻不被移出收起是正确行为, 测试临时切 hover
-    island._collapse_on_leave()
-    check("移出收起: 立即生效", island.expanded is False)
-    for _ in range(8):
-        app.processEvents()
-        _t.sleep(0.02)
-    check("移出收起: 140ms后保持收起(无悬停重开)", island.expanded is False)
-    island.set_expand_mode(_m0)
+    # v1.8.7: 移出 140ms 收起对所有模式生效(轮询 + force), 图钉模式也能收
+    _cfg.set("island.collapse_out_ms", 140)        # 临时恢复真实行为
+    _was_pinned = island.pinned()
+    island.set_expand_mode("always")
+    if not island.expanded:
+        island.expand("home")
+        for _ in range(5):
+            app.processEvents()
+            _t.sleep(0.02)
+    island.collapse()
+    check("图钉模式普通collapse仍保持展开", island.expanded is True)
+    import time as _mono
+    island._out_since = _mono.monotonic() - 1.0
+    island._poll_hover()
+    check("图钉模式移出也强制收起(force)", island.expanded is False)
+    _cfg.set("island.collapse_out_ms", 99999999)   # 恢复禁用, 后续可见性断言不受影响
+    island.set_expand_mode("hover" if not _was_pinned else "always")
     island.expand("home")
     for _ in range(6):
         app.processEvents()

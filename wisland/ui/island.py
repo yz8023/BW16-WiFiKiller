@@ -232,10 +232,6 @@ class Island(QtWidgets.QWidget):
         self.pages = pages
         self.page_by_key = {pg.key: pg for pg in pages}
 
-        # [BW16 补丁] 鼠标移出窗口 140ms 后自动收起(用户可能去操作其他界面);
-        # 图钉常驻(always)不受影响 —— collapse() 自己会判断
-        self._leave_t = QtCore.QTimer(self, singleShot=True, interval=140, timeout=self._collapse_on_leave)
-
         # ---- 几何状态 ----
         self.edge: str = cfg.get("island.edge", "top")
         if self.edge not in ("top", "bottom", "left", "right"):
@@ -426,21 +422,10 @@ class Island(QtWidgets.QWidget):
             self.expanded_changed.emit(True)
         self._kick()
 
-    def _collapse_on_leave(self):
-        if self.expanded and QtWidgets.QApplication.activePopupWidget() is None:
-            self.collapse()
-
-    def enterEvent(self, e):
-        self._leave_t.stop()
-
-    def leaveEvent(self, e):
-        # [BW16 补丁] 鼠标移出窗口 → 140ms 后收起(用户可能去操作其他界面);
-        # 有弹出菜单(右键菜单)时不收起; 图钉常驻由 collapse() 自行判断
-        if self.expanded and QtWidgets.QApplication.activePopupWidget() is None:
-            self._leave_t.start()
-
-    def collapse(self):
-        if not self.expanded or self.pinned():     # 图钉：保持展开
+    def collapse(self, force: bool = False):
+        if not self.expanded:
+            return
+        if self.pinned() and not force:            # 图钉：保持展开(移出自动收起走 force)
             return
         self.expanded = False
         self.content_a.snap(0)
@@ -1134,7 +1119,7 @@ class Island(QtWidgets.QWidget):
 
     def _poll_hover(self):
         # 输入框的键盘焦点：切到别的窗口后立即释放，否则会一直保持展开
-        if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
+        if "focus" in self.locks and (user32 is None or user32.GetForegroundWindow() != int(self.winId())):
             self._prev_fg = None
             self.release_focus()
         if self._fs_hidden or self.mode != "anchored":
@@ -1186,14 +1171,16 @@ class Island(QtWidgets.QWidget):
         else:
             self._hover_since = None
             if self.expanded:
-                if self.locks or self.pinned():
+                # [BW16 补丁] 移出窗口 140ms 即收起(用户要求: 操作其他界面时不挡屏)。
+                # 图钉/常驻不豁免(收起后鼠标回来悬停即再展开); 仅输入焦点锁豁免(正在打字不收)。
+                if "focus" in self.locks:
                     self._out_since = None
                     return
                 if self._out_since is None:
                     self._out_since = now
-                elif (now - self._out_since) * 1000 >= cfg.get("island.collapse_delay_ms", 450):
+                elif (now - self._out_since) * 1000 >= cfg.get("island.collapse_out_ms", 140):
                     self._out_since = None
-                    self.collapse()
+                    self.collapse(force=True)
 
     def mousePressEvent(self, e):
         if not self._inside(e.globalPosition().toPoint()):
