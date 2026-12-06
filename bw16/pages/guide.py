@@ -125,7 +125,7 @@ class GuidePage(Page):
         cl.addWidget(StepRow(2, [KeyCap("BURN", hold=True)], "按住 BURN 键, 不要松手"))
         cl.addWidget(StepRow(3, [KeyCap("BURN", hold=True)], "保持按住, 把 USB 线插回电脑(屏幕应保持黑屏)"))
         cl.addWidget(StepRow(4, [KeyCap("RST")], "按一下 RST 并松开 (仍然不要松开 BURN)"))
-        cl.addWidget(StepRow(5, [KeyCap("BURN")], "松开 BURN → 马上点【开始烧录】(工具倒计时5秒等待)"))
+        cl.addWidget(StepRow(5, [KeyCap("BURN")], "松开 BURN → 立刻点【开始烧录】(松开就点, 不用等! 点下后工具等设备应答最多5秒, 这5秒是工具在等)"))
         outer.addWidget(card)
 
         note = WrapLabel(

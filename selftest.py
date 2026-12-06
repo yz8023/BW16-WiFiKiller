@@ -120,6 +120,7 @@ def run_selftest(app, ctx) -> int:
     logs = []
     ctx.flasher.log.connect(lambda ln: logs.append(ln))
 
+    ctx.flasher._poll.stop()   # v1.8.5 插拔轮询会覆盖下面的 mock 端口, 自测全程关闭
     ctx.flasher.refresh_ports(keep=False)
     if not ctx.flasher.ports:
         # Linux 沙箱至少有 /dev/ttyS0; 若真没有, 造一个假的端口对象走流程
@@ -222,6 +223,46 @@ def run_selftest(app, ctx) -> int:
     for _ in range(6):
         app.processEvents()
         _t.sleep(0.02)
+
+    # v1.8.5: 驱动状态上主页(pill 随信号自动刷新) + 插拔自动感知引导 + 去日志台跳转 + 图解5秒语义
+    check("主页驱动状态按钮存在", hasattr(home, "btn_drv"))
+    flasher.driver_state.emit(3)
+    app.processEvents()
+    check("驱动pill显示已就绪", "已就绪" in home.btn_drv.text, home.btn_drv.text)
+    flasher.driver_state.emit(0)
+    app.processEvents()
+    check("驱动pill显示未装驱动", "未装驱动" in home.btn_drv.text, home.btn_drv.text)
+    flasher.check_driver()
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("日志台跳转按钮已移除(主页直显)", getattr(home, "btn_logs", None) is None)
+    import bw16.flasher as _fm
+    _orig_enum = _fm.enumerate_ports
+    _fm.enumerate_ports = lambda: [_fm.PortInfo("COM9", "USB-SERIAL CH340", True)]
+    home.log_view.clear()
+    flasher._poll_ports()
+    for _ in range(8):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("插入设备自动感知并小白引导", "检测到设备" in home.log_view.toPlainText()
+          and "按一下 RST" in home.log_view.toPlainText(),
+          home.log_view.toPlainText()[-80:].replace(chr(10), ' / '))
+    _fm.enumerate_ports = _orig_enum
+    flasher.refresh_ports()
+    if not flasher.ports:
+        from bw16.flasher import PortInfo as _PI
+        flasher.ports = [_PI("/dev/ttyS0", "mock", False)]
+        flasher.sel_port = 0
+        flasher.ports_changed.emit(flasher.ports, 0)
+    for _ in range(6):
+        app.processEvents()
+        _t.sleep(0.02)
+    import bw16.pages.guide as _gmod
+    _gsrc = open(_gmod.__file__, encoding="utf-8").read()
+    check("图解讲清5秒语义(松开就点)", "松开就点" in _gsrc and "这5秒是工具在等" in _gsrc)
+    _fsrc = open(_fm.__file__, encoding="utf-8").read()
+    check("烧录启动提示含5秒语义", "应答最多5秒" in _fsrc)
 
     # 交互: 分段切换固件 -> 卡片更新
     home.seg.set_index(1, emit=True)

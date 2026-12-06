@@ -402,6 +402,8 @@ class HomePage(Page):
         prow.addWidget(self.btn_detect)
         self.btn_help = PillButton("图解", glyph="\uE91B", height=28)
         prow.addWidget(self.btn_help)
+        self.btn_drv = PillButton("驱动检测中…", glyph="\uE9D9", height=28)
+        prow.addWidget(self.btn_drv)
         lay.addLayout(prow)
 
         # 状态条
@@ -440,9 +442,7 @@ class HomePage(Page):
         right.setSpacing(4)
         rhead = QtWidgets.QHBoxLayout()
         rhead.setSpacing(6)
-        rhead.addWidget(Label("工具日志(烧录/诊断全程)", 11.5, W.DemiBold), 1)
-        self.btn_logs = PillButton("日志台", height=22)
-        rhead.addWidget(self.btn_logs)
+        rhead.addWidget(Label("工具日志(烧录/诊断全程) — 无需跳页, 就在这里看", 11.5, W.DemiBold), 1)
         right.addLayout(rhead)
         self.log_view = LogView()
         self.log_view.setFixedHeight(126)
@@ -458,7 +458,7 @@ class HomePage(Page):
         self.btn_refresh.clicked.connect(fl.refresh_ports)
         self.btn_detect.clicked.connect(self._detect)
         self.btn_help.clicked.connect(lambda: ctx.show_page("guide"))
-        self.btn_logs.clicked.connect(lambda: ctx.show_page("logs"))
+        self.btn_drv.clicked.connect(lambda: ctx.show_page("drivers"))
         self.btn_mon.clicked.connect(self._toggle_mon)
         self.port_pill.port_changed.connect(self._port_changed)
         self.cta.clicked.connect(self._flash)
@@ -473,7 +473,7 @@ class HomePage(Page):
         fl.busy_changed.connect(self._busy_changed)
         fl.flash_done.connect(self._done)
         fl.engine_state.connect(self._engine_state)
-        fl.driver_state.connect(lambda s: None)
+        fl.driver_state.connect(self._driver_state)
         # 注意: flasher.log -> 日志页的转发在 app.py 中已连接, 这里不再重复连接
 
         # 初始
@@ -540,6 +540,17 @@ class HomePage(Page):
             self.serial_view.append_line("[提示] 没有串口 — 插上设备后点【刷新】")
             return
         self.hub.start(fl.ports[fl.sel_port].name)
+
+    DRV_TEXT = {
+        3: "✓ CH340 已就绪(已插好)",
+        1: "驱动已装 · 未插设备",
+        0: "未装驱动 → 点此安装",
+        2: "设备异常",
+    }
+
+    def _driver_state(self, s: int):
+        self.btn_drv.set_text(self.DRV_TEXT.get(s, "驱动"))
+        self.btn_drv.update()
 
     def _mon_state(self, running):
         self.btn_mon.set_text("停止" if running else "开始监听")

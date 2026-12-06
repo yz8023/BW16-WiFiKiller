@@ -92,6 +92,9 @@ class Flasher(QtCore.QObject):
         self.scan_bins()
         # 引擎状态延迟检查: HomePage 构造完成后主动调用 check_engine(),
         # 否则这里的信号没有接收者, 用户永远看不到"引擎缺失"提示。
+        # 插拔设备自动感知: 每2秒轮询串口(烧录中暂停), 变化时自动刷新+小白引导
+        self._poll = QtCore.QTimer(self, interval=2000, timeout=self._poll_ports)
+        self._poll.start()
 
     # ---------------- 固件 ----------------
     FW_FEATURE_VER = {
@@ -199,6 +202,30 @@ class Flasher(QtCore.QObject):
         self.ports_changed.emit(self.ports, self.sel_port)
         # 顺带刷新驱动状态
         QtCore.QTimer.singleShot(0, self.check_driver)
+
+    def _poll_ports(self):
+        """周期轮询串口: 插拔自动感知(引导写进主页工具日志); 烧录中暂停。"""
+        if self._busy:
+            return
+        new = enumerate_ports()
+        names = [p.name for p in new]
+        old_names = [p.name for p in self.ports]
+        if names == old_names:
+            return
+        added = [n for n in names if n not in old_names]
+        removed = [n for n in old_names if n not in names]
+        self.refresh_ports()
+        if self._busy:
+            return   # 刚好赶上用户点了烧录, 不再发提示
+        if added:
+            n = added[0]
+            self.log.emit(f"[检测到设备] {n} 已插入")
+            self.log.emit("  如果你正按住 BURN 插 USB 线: 保持按住 → 按一下 RST → 松开 BURN → 立刻点【开始烧录】")
+            self.log.emit("  (记住: 松开BURN就点, 不用等; 点下后工具会等设备应答最多5秒, 这5秒是工具在等, 不是让你等)")
+            self.log.emit("  如果只是插上看看: 什么都不用做, 驱动状态和串口会自动显示在主页")
+            self.status.emit("info", f"检测到设备插入({n}) — 驱动/串口已自动识别")
+        elif removed:
+            self.log.emit(f"[设备拔出] {removed[0]} — 串口已失效; 若正在监听会自动结束")
 
     # ---------------- 驱动 ----------------
     def _ch341_driver_installed_win(self) -> bool:
@@ -386,6 +413,7 @@ class _FlashWorker(QtCore.QObject):
         self.log("=== 开始烧录 ===")
         self.log(f"固件: {bin_path.name} ({bin_path.stat().st_size / 1024:.0f} KB)")
         self.log(f"目标串口: {self.port}  自动复位: {'开' if auto else '关'}")
+        self.log("[提示] 松开BURN后【立刻】点开始烧录(不用等); 点下后工具会等设备应答最多5秒(倒计时), 应答成功自动开始写入")
         self.status("info", "正在准备…" if not auto else "烧录中 — 正在尝试自动复位…")
 
         # 1) 复制固件为引擎目标名
@@ -500,6 +528,8 @@ class _FlashWorker(QtCore.QObject):
             owner.flash_done.emit("ok")
         elif dl_err:
             self.log("=== 烧录未完成: 设备没有进入下载模式(设备不会损坏, 重试即可) ===")
+            self.log("  刚才设备没有应答。常见原因: ①没进下载模式 ②松开BURN后隔了几秒才点烧录(超过5秒设备已退出下载模式)")
+            self.log("  重试口诀: 断电 → 按住BURN → 插线 → 按一下RST → 松开BURN立刻点烧录(松开就点!)")
             self.status("err", "设备没进入下载模式 — 按引导重试\n①按住[BURN]不放 ②按一下[RST] ③松开BURN ④马上点[开始烧录]")
             owner.flash_done.emit("dlmode")
         elif "No such file or directory" in full and "imgtool" in full:
@@ -558,6 +588,8 @@ class _FlashWorker(QtCore.QObject):
             owner.flash_done.emit("ok")
         elif dl_err:
             self.log("=== 烧录未完成: 设备没有进入下载模式(设备不会损坏, 重试即可) ===")
+            self.log("  刚才设备没有应答。常见原因: ①没进下载模式 ②松开BURN后隔了几秒才点烧录(超过5秒设备已退出下载模式)")
+            self.log("  重试口诀: 断电 → 按住BURN → 插线 → 按一下RST → 松开BURN立刻点烧录(松开就点!)")
             self.status("err", "设备没进入下载模式 — 按引导重试\n①按住[BURN]不放 ②按一下[RST] ③松开BURN ④马上点[开始烧录]")
             owner.flash_done.emit("dlmode")
         else:
