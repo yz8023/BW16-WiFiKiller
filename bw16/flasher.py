@@ -206,13 +206,22 @@ class Flasher(QtCore.QObject):
         两条线索任一命中即可: 1) 服务键 CH341SER/CH341; 2) 端口类 DriverDesc 含 CH340/CH341。"""
         try:
             import winreg
-            for svc in ("CH341SER", "CH341"):
-                try:
-                    winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                   "SYSTEM\\CurrentControlSet\\Services\\" + svc)
-                    return True
-                except OSError:
-                    pass
+            # 服务键宽匹配: 服务名含 CH34 或 WCH 即认为装过(兼容 CH341SER/CH343/CH9102 等变体)
+            _sk = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 "SYSTEM\\CurrentControlSet\\Services")
+            _i = 0
+            try:
+                while True:
+                    try:
+                        _sub = winreg.EnumKey(_sk, _i)
+                    except OSError:
+                        break
+                    _i += 1
+                    _u = str(_sub).upper()
+                    if "CH34" in _u or "WCH" in _u:
+                        return True
+            finally:
+                winreg.CloseKey(_sk)
             cls = r"SYSTEM\CurrentControlSet\Control\Class\{4D36E978-E325-11CE-BFC1-08002BE10309}"
             try:
                 k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls)
@@ -231,7 +240,7 @@ class Flasher(QtCore.QObject):
                         desc, _t = winreg.QueryValueEx(sk, "DriverDesc")
                         winreg.CloseKey(sk)
                         u = str(desc).upper()
-                        if "CH340" in u or "CH341" in u or "WCH" in u:
+                        if "CH340" in u or "CH341" in u or "CH343" in u or "CH9102" in u or "WCH" in u:
                             winreg.CloseKey(k)
                             return True
                     except OSError:
@@ -270,7 +279,9 @@ class Flasher(QtCore.QObject):
             try:
                 os.startfile(str(CH341_INSTALLER))  # noqa: S606
                 self.log.emit("已打开官方驱动安装器 — 在弹出的窗口里点【安装】")
-                self.status.emit("info", "在弹出的驱动安装器里点【安装】, 装好后回来点【刷新】")
+                self.status.emit("info", "在弹出的驱动安装器里点【安装】, 装好后这里会自动更新状态")
+                for _ms in (4000, 8000, 12000):
+                    QtCore.QTimer.singleShot(_ms, self.check_driver)
             except Exception as e:
                 self.log.emit(f"[错误] 无法启动驱动安装器: {e}")
                 self.status.emit("err", "驱动安装器启动失败 — 请到 drivers 文件夹双击 CH341SER.EXE")
@@ -387,6 +398,32 @@ class _FlashWorker(QtCore.QObject):
             owner.flash_done.emit("fail")
             return
 
+        # 1.5) imgtool flashloader 就位: 引擎按【工作目录根】裸文件名 stat 此文件,
+        #      缺它会在进入下载模式后报 "stat imgtool_flashloader_amebad.bin failed"。
+        #      源文件在 tools/windows/image_tool/ 下, 这里复制到工作目录根(自愈, 幂等)。
+        IMGTOOL = "imgtool_flashloader_amebad.bin"
+        try:
+            dst = FLASHER_DIR / IMGTOOL
+            if not dst.exists():
+                src = FLASHER_DIR / "tools" / "windows" / "image_tool" / IMGTOOL
+                if not src.exists():
+                    src = None
+                    for c in FLASHER_DIR.rglob(IMGTOOL):
+                        src = c
+                        break
+                if src is None:
+                    self.log("[错误] 缺少 imgtool_flashloader_amebad.bin(烧录器引导文件)")
+                    self.status("err", "工具文件不完整 — 请重新解压全新 zip 到新文件夹再试(杀毒软件可能误删)")
+                    owner.flash_done.emit("fail")
+                    return
+                shutil.copyfile(src, dst)
+                self.log("[准备] imgtool flashloader 已就位")
+        except Exception as e:
+            self.log(f"[错误] imgtool flashloader 复制失败: {e}")
+            self.status("err", "工具文件异常 — 重新解压安装包再试")
+            owner.flash_done.emit("fail")
+            return
+
         # 2) 组命令行(与 v1.6 完全一致)
         # BW16_MOCK_ENGINE 仅用于自动化测试(wine 自测), 真机用户不设此变量, 走真引擎
         mock_env = os.environ.get("BW16_MOCK_ENGINE")
@@ -465,6 +502,11 @@ class _FlashWorker(QtCore.QObject):
             self.log("=== 烧录未完成: 设备没有进入下载模式(设备不会损坏, 重试即可) ===")
             self.status("err", "设备没进入下载模式 — 按引导重试\n①按住[BURN]不放 ②按一下[RST] ③松开BURN ④马上点[开始烧录]")
             owner.flash_done.emit("dlmode")
+        elif "No such file or directory" in full and "imgtool" in full:
+            self.log("=== 烧录未成功: 工具文件不完整(imgtool flashloader 缺失) ===")
+            self.log("设备已正确进入下载模式, 是烧录器缺文件 — 重新解压全新 zip 到新文件夹, 注意别让杀毒软件删文件")
+            self.status("err", "× 工具文件不完整 — 重新解压全新 zip 到新文件夹再试\n(本次设备已进入下载模式, 操作没问题; 杀毒软件可能误删了烧录器文件)")
+            owner.flash_done.emit("fail")
         else:
             self.log("=== 烧录未成功 ===")
             self.log("排查: 1)重新进入下载模式(按住BURN再按RST) 2)换USB口 3)装驱动 4)关占用串口的程序")

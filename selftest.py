@@ -159,18 +159,29 @@ def run_selftest(app, ctx) -> int:
         _t.sleep(0.05)
     check("busy 复位", flasher._busy is False, f"busy={flasher._busy}")
 
-    # v1.8.2: 烧录结束(失败/未完成)自动跳串口页 + 自动监听提示
+    # v1.8.3: 烧录结束自动监听(hub) + 主页底部两列日志区 + imgtool 就位
     cur = island.stack.currentWidget()
-    check("烧录未完成自动跳串口页", getattr(cur, "key", "") == "serial", f"cur={getattr(cur, 'key', '?')}")
-    serial_pg = next((island.stack.widget(i) for i in range(island.stack.count())
-                      if getattr(island.stack.widget(i), "key", "") == "serial"), None)
-    check("串口页自动监听已提示",
-          serial_pg is not None and "自动开始监听" in serial_pg.view.toPlainText(),
-          "text=" + (serial_pg.view.toPlainText()[-60:].replace(chr(10), ' / ') if serial_pg else "?"))
-    island.show_page("home")
-    for _ in range(10):
+    check("烧录结束自动跳回主页", getattr(cur, "key", "") == "home", f"cur={getattr(cur, 'key', '?')}")
+    check("主页串口监听窗收到自动监听提示", "自动监听" in home.serial_view.toPlainText(),
+          home.serial_view.toPlainText()[-60:].replace(chr(10), ' / '))
+    check("主页工具日志窗收到烧录日志", any("开始烧录" in ln for ln in [home.log_view.toPlainText()])
+          or "烧录" in home.log_view.toPlainText())
+    from bw16.paths import FLASHER_DIR as _FD
+    if (_FD / "tools" / "windows" / "image_tool" / "imgtool_flashloader_amebad.bin").exists():
+        check("imgtool flashloader 已就位到引擎工作目录", (_FD / "imgtool_flashloader_amebad.bin").exists())
+    ctx.serial_hub.stop(join=True)
+
+    # v1.8.3: 选版介绍(稳定/全能) 直接可见
+    home.seg.set_index(1, emit=True)
+    for _ in range(5):
         app.processEvents()
         _t.sleep(0.02)
+    check("全能版介绍显示(含蓝牙)", "蓝牙" in home.fw_info.text(), home.fw_info.text()[:40])
+    home.seg.set_index(0, emit=True)
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("稳定版介绍显示(含WiFi)", "WiFi" in home.fw_info.text(), home.fw_info.text()[:40])
 
     # v1.8.2: 固件功能对比卡 展开/收起 + 后台样式预览
     home._toggle_features()
@@ -188,7 +199,7 @@ def run_selftest(app, ctx) -> int:
         app.processEvents()
         _t.sleep(0.02)
     check("功能卡可收起", not home._fw_sa.isVisible())
-    check("收起后快捷行恢复", home.btn_help.isVisible() and home.btn_logs.isVisible())
+    check("收起后底部日志区恢复", home.bottom_w.isVisible() and home.serial_view.isVisible())
 
     # 交互: 分段切换固件 -> 卡片更新
     home.seg.set_index(1, emit=True)

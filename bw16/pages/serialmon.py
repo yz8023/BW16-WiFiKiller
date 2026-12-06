@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""串口监听页:实时显示设备从 USB 串口发出的数据。
+"""串口监听:实时显示设备从 USB 串口发出的数据。
 
-烧录结束(成功/失败/没进下载模式)后主程序会自动跳到本页并开始监听 —— 用户不用再手动点。
-固件 v1.4 起:菜单内「按键测试」按下 上/下/确认/返回 时输出 KEY:UP/DOWN/OK/BACK, 在此页可直接看到。
+SerialHub = 全局唯一的串口读取器: 主页左下角的小监听窗与【串口】页共用,
+同一时间只有一个读取线程占用串口(烧录开始时自动让出)。
+烧录结束(成功/失败/没进下载模式)后主程序自动开始监听 —— 用户不用手动点。
+固件 v1.4 起: 设备菜单「按键测试」按下 上/下/确认/返回 时输出 KEY:UP/DOWN/OK/BACK, 在此直接可见。
+下载模式中设备会持续发送 0x15 心跳, 本页会显示成中文提示。
 """
 from __future__ import annotations
 
@@ -17,6 +20,18 @@ from .base import Page
 from .logs import LogView
 
 Qt = QtCore.Qt
+
+
+def fmt_bytes(data: bytes) -> str:
+    """优先按文本显示;不可打印内容附 hex;纯 0x15(下载模式心跳)给中文提示。"""
+    if data and all(b == 0x15 for b in data):
+        return "[下载模式心跳 0x15 — 设备已进入下载模式, 正在等待烧录器]"
+    txt = data.decode("utf-8", "replace")
+    printable = sum(1 for b in data if 32 <= b < 127 or b in (9, 10, 13))
+    if data and printable / len(data) < 0.6:
+        hx = " ".join(f"{b:02X}" for b in data[:64])
+        return f"[HEX] {hx}"
+    return txt
 
 
 class SerialReader(QtCore.QObject):
@@ -72,14 +87,67 @@ class SerialReader(QtCore.QObject):
         self.closed.emit("" if self._stop else "串口被占用或已拔出")
 
 
-def fmt_bytes(data: bytes) -> str:
-    """优先按文本显示;不可打印内容附 hex。"""
-    txt = data.decode("utf-8", "replace")
-    printable = sum(1 for b in data if 32 <= b < 127 or b in (9, 10, 13))
-    if data and printable / len(data) < 0.6:
-        hx = " ".join(f"{b:02X}" for b in data[:64])
-        return f"[HEX] {hx}"
-    return txt
+class SerialHub(QtCore.QObject):
+    """全局唯一串口监听器: 主页/串口页/烧录结束自动监听 共用这一个实例。"""
+
+    line = QtCore.Signal(str)             # 一行(已解码/已标注)
+    state_changed = QtCore.Signal(bool)   # 是否监听中
+    closed_sig = QtCore.Signal(str)       # 结束原因(空=正常)
+
+    def __init__(self):
+        super().__init__()
+        self.reader = None
+        self.thread = None
+        self.port = None
+
+    def running(self) -> bool:
+        return self.reader is not None
+
+    def start(self, port: str, note: str = ""):
+        if self.running():
+            if self.port == port:
+                if note:
+                    self.note(note)
+                return
+            self.stop(join=True)
+        self.port = port
+        if note:
+            self.note(note)
+        self.line.emit(f"=== 开始监听 {port} @115200 ===")
+        self.reader = SerialReader(port)
+        self.reader.data.connect(self._on_data)
+        self.reader.closed.connect(self._on_closed)
+        self.thread = QtCore.QThread()
+        self.reader.moveToThread(self.thread)
+        self.thread.started.connect(self.reader.run)
+        self.thread.start()
+        self.state_changed.emit(True)
+
+    def stop(self, join: bool = False):
+        if self.reader is None:
+            return
+        self.reader.stop()
+        if join and self.thread is not None:
+            self.thread.wait(900)
+        # _on_closed 负责收尾与信号
+
+    def _on_data(self, data: bytes):
+        self.line.emit(fmt_bytes(data))
+
+    def _on_closed(self, reason: str):
+        if self.thread is not None:
+            self.thread.quit()
+            self.thread.wait(1200)
+            self.thread = None
+        self.reader = None
+        self.port = None
+        self.line.emit("=== 监听结束 ===" if not reason else f"=== 监听结束: {reason} ===")
+        self.state_changed.emit(False)
+        self.closed_sig.emit(reason)
+
+    def note(self, text: str):
+        """向监听输出写一条说明(非设备数据, 用于烧录结束后的引导)。"""
+        self.line.emit(text)
 
 
 class SerialPage(Page):
@@ -90,8 +158,7 @@ class SerialPage(Page):
 
     def __init__(self, ctx=None):
         super().__init__(ctx)
-        self.reader = None
-        self.thread = None
+        self.hub = ctx.serial_hub
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 0, 4, 0)
@@ -113,14 +180,15 @@ class SerialPage(Page):
 
         from .common import WrapLabel
         hint = WrapLabel(
-            "显示设备串口输出的原始数据(115200)。烧录结束后会自动跳到本页并开始监听。\n"
+            "显示设备串口输出的原始数据(115200)。烧录结束后会自动开始监听(主页左下角也可控制)。\n"
             "固件 v1.4 起: 设备菜单「按键测试」里按 上/下/确认/返回, 这里会实时显示 KEY:UP/DOWN/OK/BACK —— "
-            "焊反的板子用「上下交换」设置自救。", 11.5, level=2)
+            "焊反的板子用「上下交换」设置自救。设备在下载模式时会持续发 0x15 心跳。", 11.5, level=2)
         lay.addWidget(hint)
 
         self.btn_toggle.clicked.connect(self._toggle)
         ctx.flasher.ports_changed.connect(self._ports_changed)
-        ctx.flasher.busy_changed.connect(self._busy_changed)
+        self.hub.line.connect(self.view.append_line)
+        self.hub.state_changed.connect(self._state)
         self._ports_changed(ctx.flasher.ports, ctx.flasher.sel_port)
 
     def _ports_changed(self, ports, sel):
@@ -133,13 +201,18 @@ class SerialPage(Page):
             tag = " · CH340" if p.ch340 else ""
             self.port_pill.set_text(f"{p.name}{tag}")
 
-    def _busy_changed(self, b):
-        if b:
-            self._stop_monitor()
+    def _state(self, running):
+        if running:
+            self.btn_toggle.set_text("停止监听")
+            self.btn_toggle.glyph = "\uE769"
+        else:
+            self.btn_toggle.set_text("开始监听")
+            self.btn_toggle.glyph = "\uE768"
+        self.btn_toggle.update()
 
     def _toggle(self):
-        if self.reader is not None:
-            self._stop_monitor()
+        if self.hub.running():
+            self.hub.stop()
             return
         fl = self.ctx.flasher
         if fl._busy:
@@ -148,62 +221,25 @@ class SerialPage(Page):
         if not fl.ports or fl.sel_port < 0:
             self.view.append_line("[提示] 没有串口 — 插上设备后点主页【刷新】")
             return
-        self._start(fl.ports[fl.sel_port].name)
-
-    def _start(self, port: str):
-        self.view.append_line(f"=== 开始监听 {port} @115200 ===")
-        self.reader = SerialReader(port)
-        self.reader.data.connect(self._on_data)
-        self.reader.closed.connect(self._on_closed)
-        self.thread = QtCore.QThread()
-        self.reader.moveToThread(self.thread)
-        self.thread.started.connect(self.reader.run)
-        self.thread.start()
-        self.btn_toggle.set_text("停止监听")
-        self.btn_toggle.glyph = "\uE769"
-        self.btn_toggle.update()
+        self.hub.start(fl.ports[fl.sel_port].name)
 
     def auto_start(self, result: str):
-        """烧录结束后由主程序调用: 自动切到本页并开始监听(用户不用手动点)。result: ok/dlmode/fail。"""
+        """烧录结束后由主程序调用: 自动开始监听并写引导说明。result: ok/dlmode/fail。"""
         fl = self.ctx.flasher
         if fl._busy:
             return
-        if self.reader is not None:
-            self.view.append_line("=== 烧录结束, 已在监听中 ===")
-            return
-        if not fl.ports or fl.sel_port < 0:
-            self.view.append_line("[提示] 烧录结束了, 但没有可用串口可监听 — 插上设备点主页【刷新】")
-            return
         if result == "ok":
-            self.view.append_line("=== 烧录成功 — 已自动开始监听启动输出 ===")
-            self.view.append_line("看到「BW16-WiFiKiller vX.X [stable/full]」横幅 = 新固件已正常运行")
+            self.hub.note("=== 烧录成功 — 自动监听启动输出 ===")
+            self.hub.note("看到「BW16-WiFiKiller vX.X」开机横幅 = 新固件已正常运行")
         else:
-            self.view.append_line("=== 烧录未完成 — 已自动开始监听设备串口 ===")
-            self.view.append_line("设备若用旧固件正常开机, 这里会看到它的启动输出;")
-            self.view.append_line("重新烧录: 点【图解】进下载模式后回主页点【开始烧录】")
-        self._start(fl.ports[fl.sel_port].name)
-
-    def _on_data(self, data: bytes):
-        self.view.append_line(fmt_bytes(data))
-
-    def _on_closed(self, reason: str):
-        self.btn_toggle.set_text("开始监听")
-        self.btn_toggle.glyph = "\uE768"
-        self.btn_toggle.update()
-        if reason:
-            self.view.append_line(f"=== 监听结束: {reason} ===")
-        else:
-            self.view.append_line("=== 监听结束 ===")
-        if self.thread is not None:
-            self.thread.quit()
-            self.thread.wait(1500)
-            self.thread = None
-        self.reader = None
-
-    def _stop_monitor(self):
-        if self.reader is not None:
-            self.reader.stop()
+            self.hub.note("=== 烧录未完成 — 自动监听设备串口 ===")
+            self.hub.note("设备若用旧固件正常开机, 这里会看到它的启动输出;")
+            self.hub.note("重新烧录: 按【图解】进下载模式后回主页点【开始烧录】")
+        if not fl.ports or fl.sel_port < 0:
+            self.hub.note("[提示] 没有可用串口可监听 — 插上设备点主页【刷新】")
+            return
+        self.hub.start(fl.ports[fl.sel_port].name)
 
     def on_hide(self):
-        self._stop_monitor()
+        # 串口页隐藏时不停止监听(主页小窗还在看) — 只在烧录开始时由主程序让出串口
         super().on_hide()

@@ -14,8 +14,17 @@ from wisland.ui.widgets import (Card, Hoverable, IconButton, Label, PillButton, 
                                    Segmented, Themed, hbox, painter, vbox)
 from .base import Page
 from .common import WrapLabel
+from .logs import LogView
 
 Qt = QtCore.Qt
+
+# 选版介绍(显示在固件卡片, 随 稳定版/全能版 切换)
+VERSION_INTRO = (
+    "稳定版 = 纯 WiFi, 内存充裕最稳定: 解除认证 · 信标洪水/自定义SSID · 密码钓鱼AP · 信道干扰 · "
+    "广播黑洞 · AP洪水 · 攻击检测 · 监视器 · 抓包 · Web后台 —— 日常使用/第一次用选这个",
+    "全能版 = 稳定版全部功能, 再加蓝牙 BLE: 设备扫描 · 仿 Apple/小米/华为/三星/Windows 设备的信标弹窗。"
+    "功能最多但内存紧张, 复杂操作时更容易重启 —— 只在需要蓝牙功能时选",
+)
 
 
 class ClickCard(Card):
@@ -391,6 +400,8 @@ class HomePage(Page):
         prow.addWidget(self.btn_refresh)
         self.btn_detect = PillButton("诊断", glyph="\uE9D9", height=28)
         prow.addWidget(self.btn_detect)
+        self.btn_help = PillButton("图解", glyph="\uE91B", height=28)
+        prow.addWidget(self.btn_help)
         lay.addLayout(prow)
 
         # 状态条
@@ -407,27 +418,55 @@ class HomePage(Page):
         self.progress = Progress()
         lay.addWidget(self.progress)
 
-        # 快捷链接:图解 + 日志
-        row2 = QtWidgets.QHBoxLayout()
-        row2.setSpacing(8)
-        self.btn_help = PillButton("进不了下载模式? 看按键图解", glyph="\uE91B", height=26)
-        row2.addWidget(self.btn_help, 1)
-        self.btn_logs = PillButton("日志台", glyph="\uE9D9", height=26)
-        row2.addWidget(self.btn_logs)
-        self.row2 = row2
-        lay.addLayout(row2)
-        lay.addStretch(1)
+        # ---- 底部两列: 左=串口监听(设备输出) 右=工具日志, 全程可见 ----
+        self.hub = ctx.serial_hub
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.setSpacing(8)
+        # 左列: 串口监听
+        left = QtWidgets.QVBoxLayout()
+        left.setSpacing(4)
+        lhead = QtWidgets.QHBoxLayout()
+        lhead.setSpacing(6)
+        lhead.addWidget(Label("串口监听(设备输出)", 11.5, W.DemiBold), 1)
+        self.btn_mon = PillButton("开始监听", height=22)
+        lhead.addWidget(self.btn_mon)
+        left.addLayout(lhead)
+        self.serial_view = LogView()
+        self.serial_view.setFixedHeight(126)
+        left.addWidget(self.serial_view)
+        bottom.addLayout(left, 1)
+        # 右列: 工具日志
+        right = QtWidgets.QVBoxLayout()
+        right.setSpacing(4)
+        rhead = QtWidgets.QHBoxLayout()
+        rhead.setSpacing(6)
+        rhead.addWidget(Label("工具日志(烧录/诊断全程)", 11.5, W.DemiBold), 1)
+        self.btn_logs = PillButton("日志台", height=22)
+        rhead.addWidget(self.btn_logs)
+        right.addLayout(rhead)
+        self.log_view = LogView()
+        self.log_view.setFixedHeight(126)
+        right.addWidget(self.log_view)
+        bottom.addLayout(right, 1)
+        self.bottom_w = QtWidgets.QWidget()
+        self.bottom_w.setLayout(bottom)
+        lay.addWidget(self.bottom_w)
 
         # ---- 信号 ----
         self.seg.changed.connect(self._seg_changed)
         imp.clicked.connect(lambda: fl.import_bin_dialog(self))
         self.btn_refresh.clicked.connect(fl.refresh_ports)
         self.btn_detect.clicked.connect(self._detect)
-        self.port_pill.port_changed.connect(self._port_changed)
-        self.cta.clicked.connect(self._flash)
         self.btn_help.clicked.connect(lambda: ctx.show_page("guide"))
         self.btn_logs.clicked.connect(lambda: ctx.show_page("logs"))
+        self.btn_mon.clicked.connect(self._toggle_mon)
+        self.port_pill.port_changed.connect(self._port_changed)
+        self.cta.clicked.connect(self._flash)
         self.auto.toggled.connect(self._auto_toggled)
+
+        self.hub.line.connect(self.serial_view.append_line)
+        self.hub.state_changed.connect(self._mon_state)
+        fl.log.connect(self.log_view.append_line)
 
         fl.ports_changed.connect(self._ports_changed)
         fl.status.connect(self.status.set_status)
@@ -447,11 +486,13 @@ class HomePage(Page):
     # ---- 内部 ----
     def _apply_bins(self):
         fl = self.ctx.flasher
+        # 选版介绍: 直接写在这里, 用户不用翻就能决定选哪个
+        self.fw_info.setText(VERSION_INTRO[0 if self.seg.index == 0 else 1])
         # 刚导入的第三方 bin(非 std)优先保持选中
         if 0 <= fl.sel_bin < len(fl.bins) and not fl.bins[fl.sel_bin]["std"]:
             b = fl.bins[fl.sel_bin]
             self.fw_name.setText(f"▶ {b['name']}  ({b['size']})")
-            self.fw_info.setText(b["info"])
+            self.fw_hint.setText(f"已导入第三方固件: {b['info']}")
             return
         want_std = self.seg.index == 0
         fl.sel_bin = 0
@@ -464,11 +505,9 @@ class HomePage(Page):
                 break
         if not fl.bins:
             self.fw_name.setText("(没有固件 — 点右上角导入 .bin)")
-            self.fw_info.setText("")
         else:
             b = fl.bins[fl.sel_bin]
             self.fw_name.setText(f"▶ {b['name']}  ({b['size']})")
-            self.fw_info.setText(b["info"])
 
     def _seg_changed(self, i):
         cfg.set("bw16.firmware", "stable" if i == 0 else "full")
@@ -477,19 +516,34 @@ class HomePage(Page):
     def _toggle_features(self):
         vis = not self._fw_sa.isVisible()
         if vis:
-            # 展开前量好可用高度, 避免溢出(收起快捷行, 其余保持)
+            # 展开前量好可用高度: 收起底部两列日志区腾出空间
             # 注意: 页面类定义了类属性 height=560(页面元数据), 会遮蔽 QWidget.height(), 必须用 geometry()
             avail = max(120, self.geometry().height() - 330)
             self._fw_sa.setFixedHeight(min(320, avail))
-            self.btn_help.hide()
-            self.btn_logs.hide()
+            self.bottom_w.hide()
         else:
-            self.btn_help.show()
-            self.btn_logs.show()
+            self.bottom_w.show()
         self._fw_sa.setVisible(vis)
         self.fw_hint.setText("再次点击收起 ▴" if vis else "点击卡片展开: 两版功能对比 + Web后台样式预览 ▾")
         for _ in range(4):
             QtWidgets.QApplication.processEvents()
+
+    def _toggle_mon(self):
+        if self.hub.running():
+            self.hub.stop()
+            return
+        fl = self.ctx.flasher
+        if fl._busy:
+            self.serial_view.append_line("[提示] 烧录进行中, 不能同时监听串口")
+            return
+        if not fl.ports or fl.sel_port < 0:
+            self.serial_view.append_line("[提示] 没有串口 — 插上设备后点【刷新】")
+            return
+        self.hub.start(fl.ports[fl.sel_port].name)
+
+    def _mon_state(self, running):
+        self.btn_mon.set_text("停止" if running else "开始监听")
+        self.btn_mon.update()
 
     def _ports_changed(self, ports, sel):
         self.port_pill.set_ports(ports, sel)
@@ -529,11 +583,13 @@ class HomePage(Page):
         if not fl.ports or fl.sel_port < 0:
             self.status.set_status("warn", "请先选择串口")
             return
+        if self.hub.running():
+            self.hub.stop(join=True)   # 诊断要独占串口, 先停监听
         from bw16 import flasher as fmod
         port = fl.ports[fl.sel_port].name
         for ln in fmod.diagnose_port(port):
             fl.log.emit(ln)
-        self.status.set_status("info", f"诊断完成({port}) — 详情看日志台")
+        self.status.set_status("info", f"诊断完成({port}) — 结果在右侧工具日志")
 
     def _auto_toggled(self, on):
         fl = self.ctx.flasher

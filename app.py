@@ -23,6 +23,7 @@ from wisland.ui.widgets import IconButton
 
 from bw16.flasher import Flasher
 from bw16.pages import PAGES, AboutPage, DriversPage, GuidePage, HomePage, LogsPage, SerialPage
+from bw16.pages.serialmon import SerialHub
 from bw16.paths import APP_NAME, APP_VER
 
 Qt = QtCore.Qt
@@ -36,12 +37,15 @@ class Ctx(SimpleNamespace):
 
 def _close_on_outside_click(m: QtWidgets.QMenu):
     """灵动岛不抢焦点, Qt 的"点外面关闭菜单"不会触发;轮询鼠标键, 点到菜单外就关闭。
-    (复用 wisland 实现; 非 Windows 自测环境跳过)"""
+    (复用 wisland 实现; 非 Windows 自测环境跳过)
+    修复: 菜单刚弹出时那次按下的右键本身不算"外部点击" —— 只有弹出 350ms 之后
+    出现的【新按下】才武装, 松开时才关闭; 否则右键一松菜单就直接消失。"""
     import ctypes
+    import time as _time
     if sys.platform != "win32":
         return
     u32 = ctypes.WinDLL("user32")
-    st = {"armed": False}
+    st = {"armed": False, "prev": False}
     t = QtCore.QTimer(m)
     t.setInterval(25)
 
@@ -52,13 +56,20 @@ def _close_on_outside_click(m: QtWidgets.QMenu):
         if not m.isVisible():
             t.stop()
             return
-        if down():
+        d = down()
+        opened_at = getattr(m, "_bw16_opened_at", 0.0)
+        # 新的一次按下(上升沿)且距弹出已超过 350ms → 视为菜单外的点击
+        if d and not st["prev"] and (_time.monotonic() - opened_at) > 0.35:
             st["armed"] = True
-        elif st["armed"] and not down():
+        # 武装后松开 → 关闭
+        if not d and st["prev"] and st["armed"]:
             m.close()
             t.stop()
+            return
+        st["prev"] = d
 
     t.timeout.connect(tick)
+    m._bw16_opened_at = _time.monotonic()
     t.start()
 
 
@@ -184,7 +195,7 @@ def main() -> int:
     flasher = Flasher()
 
     # ---- 页面 ----
-    ctx = Ctx(flasher=flasher, island=None, log_page=None)
+    ctx = Ctx(flasher=flasher, island=None, log_page=None, serial_hub=SerialHub())
 
     pages = []
     for cls in PAGES:
@@ -212,11 +223,17 @@ def main() -> int:
     flasher.log.connect(log_page.append_line)
 
     def on_flash_done(result: str):
-        # 烧录一结束就把串口日志摆在用户面前(成功=看启动横幅验证; 失败=看设备实际输出排查)
+        # 烧录一结束自动开始监听设备串口(主页左下角与串口页同步可见)
+        # 成功=看启动横幅验证; 失败=看设备实际输出排查 —— 用户不用手动操作
         if serial_page is not None:
-            show_page("serial")
             serial_page.auto_start(result)
+        show_page("home")
     flasher.flash_done.connect(on_flash_done)
+
+    def on_busy(b: bool):
+        if b and ctx.serial_hub is not None and ctx.serial_hub.running():
+            ctx.serial_hub.stop(join=True)   # 烧录要独占串口, 自动让出
+    flasher.busy_changed.connect(on_busy)
 
     # ---- 托盘 ----
     tray = QtWidgets.QSystemTrayIcon()
