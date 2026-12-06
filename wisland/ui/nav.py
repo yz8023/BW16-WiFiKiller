@@ -21,6 +21,7 @@ Qt = QtCore.Qt
 ICON_W = 34.0
 GAP = 16.0
 LONG_PRESS_MS = 380
+HOVER_SWITCH_MS = 30      # 悬停驻留多久后切换页面(防止滑过时乱跳)
 
 
 class NavBar(QtWidgets.QWidget):
@@ -37,6 +38,9 @@ class NavBar(QtWidgets.QWidget):
         self.set_items(items, items[0][0])
         self._press_pos: QtCore.QPoint | None = None
         self._lp = QtCore.QTimer(self, singleShot=True, interval=LONG_PRESS_MS, timeout=self._long_press)
+        self._hover_switch = QtCore.QTimer(self, singleShot=True, interval=HOVER_SWITCH_MS,
+                                           timeout=self._hover_switch_fire)   # 悬停即切换(驻留防误滑)
+        self._pending_hover = -1
         self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._last = time.perf_counter()
         theme.changed.connect(self.update)
@@ -162,18 +166,30 @@ class NavBar(QtWidgets.QWidget):
             self._hover_i = i
             self.setCursor(Qt.CursorShape.PointingHandCursor if i >= 0 else Qt.CursorShape.ArrowCursor)
             self._kick()
+        # 悬停即切换: 在某个标签上停留 HOVER_SWITCH_MS 后自动切过去(滑过不停不切换)
+        if i >= 0 and self.items[i][0] != self.current():
+            if self._pending_hover != i:
+                self._pending_hover = i
+                self._hover_switch.start()      # 换了目标 → 重新驻留计时
+        elif i < 0:
+            self._hover_switch.stop()
+            self._pending_hover = -1
         if self._press_pos is not None and (e.position().toPoint() - self._press_pos).manhattanLength() > 4:
             # 在空白处按住并移动 -> 立即拖动灵动岛
             self._press_pos = None
             self.drag_requested.emit(QtGui.QCursor.pos())
 
     def leaveEvent(self, e):
+        self._hover_switch.stop()
+        self._pending_hover = -1
         if self._hover_i >= 0:
             self.hover[self._hover_i].to(0)
             self._hover_i = -1
             self._kick()
 
     def mousePressEvent(self, e):
+        self._hover_switch.stop()          # 有明确点击时取消悬停切换计时
+        self._pending_hover = -1
         if e.button() != Qt.MouseButton.LeftButton:
             return
         i = self._hit(e.position())
@@ -182,6 +198,12 @@ class NavBar(QtWidgets.QWidget):
             self._press_pos = None
         else:
             self._press_pos = e.position().toPoint()
+
+    def _hover_switch_fire(self):
+        i = self._pending_hover
+        if 0 <= i < len(self.items) and self._hover_i == i:
+            self._pending_hover = -1
+            self.set_current(self.items[i][0], emit=True)
 
     def mouseReleaseEvent(self, e):
         self._lp.stop()

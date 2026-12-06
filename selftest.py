@@ -201,6 +201,28 @@ def run_selftest(app, ctx) -> int:
     check("功能卡可收起", not home._fw_sa.isVisible())
     check("收起后底部日志区恢复", home.bottom_w.isVisible() and home.serial_view.isVisible())
 
+    # v1.8.4: 导航悬停(30ms驻留)即切换 + 双击岛体不再收起 + 引擎随包
+    from wisland.ui.island import __file__ as _island_f
+    _isrc = open(_island_f, encoding="utf-8").read()
+    _mdc = _isrc.split("def mouseDoubleClickEvent", 1)[1].split("def toggle_long_off", 1)[0]
+    check("双击岛体不再收起(源码)", "toggle_long_off" not in _mdc, _mdc.strip()[:60])
+    _flt = _isrc.split("def eventFilter", 1)[1][:900]
+    check("双击空白不再收起(源码)", "toggle_long_off" not in _flt)
+    from bw16.paths import FLASHER_DIR as _FD2
+    check("烧录引擎在位", (_FD2 / "upload_image_tool_windows.exe").exists())
+    nav = island.nav
+    _cur = island._page_key
+    _ti = next((i for i, k in enumerate(nav.keys()) if k != _cur), -1)
+    nav._pending_hover = _ti
+    nav._hover_i = _ti
+    nav._hover_switch_fire()
+    check("导航悬停即切换(30ms)", island._page_key == nav.items[_ti][0],
+          f"{_cur} -> {island._page_key}")
+    island.show_page("home")
+    for _ in range(6):
+        app.processEvents()
+        _t.sleep(0.02)
+
     # 交互: 分段切换固件 -> 卡片更新
     home.seg.set_index(1, emit=True)
     for _ in range(5):

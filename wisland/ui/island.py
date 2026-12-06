@@ -184,8 +184,7 @@ class _BlankDoubleClick(QtCore.QObject):
         if obj is isl or obj.window() is not isl or ev.button() != Qt.MouseButton.LeftButton:
             return False
         if self._blank(obj, ev):
-            isl.toggle_long_off()
-            return True
+            return True    # 双击空白不再切换展开模式(用户反馈容易误触) — 直接吞掉
         return False
 
     @staticmethod
@@ -1221,10 +1220,7 @@ class Island(QtWidgets.QWidget):
         if e.button() == Qt.MouseButton.LeftButton and self._on_play_button(e.position()):
             self.play_pause_requested.emit()       # 快速连点播放键：当作第二次点击，不切换长关
             return
-        if e.button() == Qt.MouseButton.LeftButton and self._inside(e.globalPosition().toPoint()):
-            self._click_timer.stop()
-            self._press = None
-            self.toggle_long_off()
+        # 双击岛体不再切换展开模式(用户反馈: 双击直接收起太容易误触) — 双击视为无操作
 
     def toggle_long_off(self):
         """双击：悬停展开 ↔ 长关（常驻展开时双击也切到长关）。"""
