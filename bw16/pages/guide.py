@@ -6,7 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from wisland.ui.anim import Spring
 from wisland.ui.theme import W, theme, ui_font
-from wisland.ui.widgets import Card, Hoverable, Label, PillButton, hbox, painter, vbox
+from wisland.ui.widgets import Card, Hoverable, Label, PillButton, ScrollArea, hbox, painter, vbox
 from .common import WrapLabel, status_color
 from .base import Page
 
@@ -102,24 +102,37 @@ class GuidePage(Page):
         outer.setContentsMargins(4, 0, 4, 0)
         outer.setSpacing(10)
 
-        outer.addWidget(Label("进入下载模式(USB 烧录准备)", 14, W.DemiBold))
+        outer.addWidget(Label("进入下载模式(USB 烧录准备) — 首次/失败过请按断电法", 14, W.DemiBold))
         sub = WrapLabel("下载模式由芯片 ROM 接管, 不是固件菜单 —— 上/下/确认/返回四个键与此无关", 11.5)
         sub.set_color(theme.text2())
         outer.addWidget(sub)
+
+        # 内容较长, 全部放进滚动区(窗口再矮也不挤压步骤卡)
+        inner = QtWidgets.QWidget()
+        lay2 = QtWidgets.QVBoxLayout(inner)
+        lay2.setContentsMargins(0, 0, 4, 0)
+        lay2.setSpacing(10)
+        sa = ScrollArea()
+        sa.setWidget(inner)
+        outer.addWidget(sa, 1)
+        outer = lay2  # 后面全部加进滚动区内层
 
         card = Card(radius=14)
         cl = QtWidgets.QVBoxLayout(card)
         cl.setContentsMargins(14, 8, 14, 8)
         cl.setSpacing(4)
-        cl.addWidget(StepRow(1, [KeyCap("BURN", hold=True)], "按住不放"))
-        cl.addWidget(StepRow(2, [KeyCap("RST")], "再按一下 RST 并松开 (设备重启)"))
-        cl.addWidget(StepRow(3, [KeyCap("BURN")], "松开 BURN → 工具检测到下载模式, 自动开写"))
+        cl.addWidget(StepRow(1, [], "拔掉 USB 线 — 设备完全断电(灯全灭)"))
+        cl.addWidget(StepRow(2, [KeyCap("BURN", hold=True)], "按住 BURN 键, 不要松手"))
+        cl.addWidget(StepRow(3, [KeyCap("BURN", hold=True)], "保持按住, 把 USB 线插回电脑(屏幕应保持黑屏)"))
+        cl.addWidget(StepRow(4, [KeyCap("RST")], "按一下 RST 并松开 (仍然不要松开 BURN)"))
+        cl.addWidget(StepRow(5, [KeyCap("BURN")], "松开 BURN → 马上点【开始烧录】(工具倒计时5秒等待)"))
         outer.addWidget(card)
 
         note = WrapLabel(
             "① BURN / RST 是 BW16 核心板上的两个小按键 (可能在封装边缘, 看丝印);\n"
-            "② 你面板上的 上/下/确认/返回 是固件菜单导航键, 按它们不会进入下载模式。", 12,
-            color=status_color("warn"))
+            "② 你面板上的 上/下/确认/返回 是固件菜单导航键, 按它们不会进入下载模式;\n"
+            "③ 设备已通电时也可用等效的快捷法: 按住 BURN → 按一下 RST → 松开 BURN。第一次失败就用上面的断电法重试。",
+            12, color=status_color("warn"))
         outer.addWidget(note)
 
         note2 = WrapLabel(
@@ -130,9 +143,17 @@ class GuidePage(Page):
         outer.addWidget(note2)
 
         outer.addWidget(Label("烧录口诀", 13, W.DemiBold))
-        song = WrapLabel("按住 BURN · 点一下 RST · 松开 BURN · 马上点【开始烧录】\n设备不会因此损坏, 失败了随时重来。",
+        song = WrapLabel("断电 → 按住BURN → 插线 → 点一下RST → 松开BURN → 立即烧录\n设备不会因此损坏, 失败了随时重来。",
                          13.5, color="accent", weight=W.DemiBold)
         outer.addWidget(song)
+
+        outer.addWidget(Label("点一次烧录, 到底写进板子什么?", 13, W.DemiBold))
+        what = WrapLabel(
+            "你只需要导入一个固件 .bin。点【开始烧录】后, 工具会一次性写入 3 个系统镜像:\n"
+            "两个引导 (bootloader) + 你的固件主程序 —— 不需要你分别刷 bootloader。\n"
+            "板子出厂已带引导, 每次烧录都会完整重写这些区, 最终写进的内容和「别家工具刷 4 个文件」一致 —— 正常烧录不会把板子刷坏。",
+            11.5, level=2)
+        outer.addWidget(what)
 
         row = QtWidgets.QHBoxLayout()
         row.addStretch(1)
@@ -140,6 +161,5 @@ class GuidePage(Page):
         row.addWidget(self.btn_back)
         row.addStretch(1)
         outer.addLayout(row)
-        outer.addStretch(1)
 
         self.btn_back.clicked.connect(lambda: ctx.show_page("home") if ctx else None)

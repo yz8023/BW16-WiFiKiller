@@ -159,6 +159,37 @@ def run_selftest(app, ctx) -> int:
         _t.sleep(0.05)
     check("busy 复位", flasher._busy is False, f"busy={flasher._busy}")
 
+    # v1.8.2: 烧录结束(失败/未完成)自动跳串口页 + 自动监听提示
+    cur = island.stack.currentWidget()
+    check("烧录未完成自动跳串口页", getattr(cur, "key", "") == "serial", f"cur={getattr(cur, 'key', '?')}")
+    serial_pg = next((island.stack.widget(i) for i in range(island.stack.count())
+                      if getattr(island.stack.widget(i), "key", "") == "serial"), None)
+    check("串口页自动监听已提示",
+          serial_pg is not None and "自动开始监听" in serial_pg.view.toPlainText(),
+          "text=" + (serial_pg.view.toPlainText()[-60:].replace(chr(10), ' / ') if serial_pg else "?"))
+    island.show_page("home")
+    for _ in range(10):
+        app.processEvents()
+        _t.sleep(0.02)
+
+    # v1.8.2: 固件功能对比卡 展开/收起 + 后台样式预览
+    home._toggle_features()
+    for _ in range(6):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("功能卡可展开", home._fw_sa.isVisible() and home.fw_extra.isVisible())
+    check("后台样式预览存在", home.fw_preview is not None and home.fw_preview.isVisible())
+    check("展开后主页不溢出", home.cta.geometry().bottom() <= home.geometry().height() + 1,
+          f"cta_bottom={home.cta.geometry().bottom()} page_h={home.geometry().height()}")
+    pm = island.grab()
+    pm.save(str(OUT / "home_expanded.png"))
+    home._toggle_features()
+    for _ in range(6):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("功能卡可收起", not home._fw_sa.isVisible())
+    check("收起后快捷行恢复", home.btn_help.isVisible() and home.btn_logs.isVisible())
+
     # 交互: 分段切换固件 -> 卡片更新
     home.seg.set_index(1, emit=True)
     for _ in range(5):

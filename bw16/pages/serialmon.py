@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""串口监听页:实时显示设备从 USB 串口发出的数据(为按键读取/固件调试提供窗口)。
+"""串口监听页:实时显示设备从 USB 串口发出的数据。
 
-固件 v1.3 目前不回显按键;固件 v1.4 规划中加入按键测试模式(按下上/下/确认/返回时
-串口输出 KEY:UP 等)与"上下交换"设置 —— 届时此页可直接看到按键事件并用于点位记录。
+烧录结束(成功/失败/没进下载模式)后主程序会自动跳到本页并开始监听 —— 用户不用再手动点。
+固件 v1.4 起:菜单内「按键测试」按下 上/下/确认/返回 时输出 KEY:UP/DOWN/OK/BACK, 在此页可直接看到。
 """
 from __future__ import annotations
 
@@ -113,9 +113,9 @@ class SerialPage(Page):
 
         from .common import WrapLabel
         hint = WrapLabel(
-            "显示设备串口输出的原始数据(115200)。当前固件在启动/攻击/检测时会输出调试日志。\n"
-            "固件 v1.4 规划: 按键测试模式(按下 上/下/确认/返回 时输出 KEY:UP/DOWN/OK/BACK)"
-            "与「上下交换」设置 —— 届时在此页即可读按键并记录点位。", 11.5, level=2)
+            "显示设备串口输出的原始数据(115200)。烧录结束后会自动跳到本页并开始监听。\n"
+            "固件 v1.4 起: 设备菜单「按键测试」里按 上/下/确认/返回, 这里会实时显示 KEY:UP/DOWN/OK/BACK —— "
+            "焊反的板子用「上下交换」设置自救。", 11.5, level=2)
         lay.addWidget(hint)
 
         self.btn_toggle.clicked.connect(self._toggle)
@@ -148,7 +148,9 @@ class SerialPage(Page):
         if not fl.ports or fl.sel_port < 0:
             self.view.append_line("[提示] 没有串口 — 插上设备后点主页【刷新】")
             return
-        port = fl.ports[fl.sel_port].name
+        self._start(fl.ports[fl.sel_port].name)
+
+    def _start(self, port: str):
         self.view.append_line(f"=== 开始监听 {port} @115200 ===")
         self.reader = SerialReader(port)
         self.reader.data.connect(self._on_data)
@@ -160,6 +162,26 @@ class SerialPage(Page):
         self.btn_toggle.set_text("停止监听")
         self.btn_toggle.glyph = "\uE769"
         self.btn_toggle.update()
+
+    def auto_start(self, result: str):
+        """烧录结束后由主程序调用: 自动切到本页并开始监听(用户不用手动点)。result: ok/dlmode/fail。"""
+        fl = self.ctx.flasher
+        if fl._busy:
+            return
+        if self.reader is not None:
+            self.view.append_line("=== 烧录结束, 已在监听中 ===")
+            return
+        if not fl.ports or fl.sel_port < 0:
+            self.view.append_line("[提示] 烧录结束了, 但没有可用串口可监听 — 插上设备点主页【刷新】")
+            return
+        if result == "ok":
+            self.view.append_line("=== 烧录成功 — 已自动开始监听启动输出 ===")
+            self.view.append_line("看到「BW16-WiFiKiller vX.X [stable/full]」横幅 = 新固件已正常运行")
+        else:
+            self.view.append_line("=== 烧录未完成 — 已自动开始监听设备串口 ===")
+            self.view.append_line("设备若用旧固件正常开机, 这里会看到它的启动输出;")
+            self.view.append_line("重新烧录: 点【图解】进下载模式后回主页点【开始烧录】")
+        self._start(fl.ports[fl.sel_port].name)
 
     def _on_data(self, data: bytes):
         self.view.append_line(fmt_bytes(data))

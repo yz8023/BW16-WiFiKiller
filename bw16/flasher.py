@@ -94,6 +94,16 @@ class Flasher(QtCore.QObject):
         # 否则这里的信号没有接收者, 用户永远看不到"引擎缺失"提示。
 
     # ---------------- 固件 ----------------
+    FW_FEATURE_VER = {
+        # 固件小版本 -> 新增内容摘要(显示在固件卡片)
+        "v1.4": "v1.4 新增: 按键测试(串口输出KEY:xx) + 上下交换(焊反自救)",
+        "v1.3": "v1.3: 攻击强度三档 + 密码自动验证",
+    }
+
+    def _fw_version_of(self, name: str) -> str:
+        m = re.search(r"v(\d+)\.(\d+)", name.lower())
+        return f"v{m.group(1)}.{m.group(2)}" if m else ""
+
     def scan_bins(self):
         self.bins = []
         if FIRMWARE_DIR.exists():
@@ -101,7 +111,15 @@ class Flasher(QtCore.QObject):
                 sig = read_bin_signature(f)
                 std = "stable" in f.name.lower()
                 full = "full" in f.name.lower()
-                info = ("稳定版(纯WiFi)" if std else "全能版(WiFi+蓝牙)" if full else "固件")
+                ver = self._fw_version_of(f.name)
+                if std:
+                    info = "稳定版 · 纯WiFi, 内存充裕最稳 (全部WiFi攻击/检测/抓包/Web后台)"
+                elif full:
+                    info = "全能版 · 稳定版全部功能 + 蓝牙BLE(扫描/信标弹窗), 内存紧张按需选"
+                else:
+                    info = "固件"
+                if ver and ver in self.FW_FEATURE_VER:
+                    info += " · " + self.FW_FEATURE_VER[ver]
                 info += " · 官方签名 ✓" if sig == "81958711" else " · 未知格式(不校验)"
                 self.bins.append({"name": f.name, "path": str(f), "size": f"{f.stat().st_size / 1024:.0f} KB",
                                   "info": info, "std": std or full})

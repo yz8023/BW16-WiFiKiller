@@ -22,7 +22,7 @@ from wisland.ui.theme import THEME_NAMES, theme
 from wisland.ui.widgets import IconButton
 
 from bw16.flasher import Flasher
-from bw16.pages import PAGES, AboutPage, DriversPage, GuidePage, HomePage, LogsPage
+from bw16.pages import PAGES, AboutPage, DriversPage, GuidePage, HomePage, LogsPage, SerialPage
 from bw16.paths import APP_NAME, APP_VER
 
 Qt = QtCore.Qt
@@ -192,8 +192,10 @@ def main() -> int:
         pages.append(pg)
     home = next(p for p in pages if isinstance(p, HomePage))
     log_page = next(p for p in pages if isinstance(p, LogsPage))
+    serial_page = next(p for p in pages if isinstance(p, SerialPage))
     about = next(p for p in pages if isinstance(p, AboutPage))
     ctx.log_page = log_page
+    ctx.serial_page = serial_page
 
     def show_page(key: str):
         if ctx.island is not None:
@@ -210,8 +212,10 @@ def main() -> int:
     flasher.log.connect(log_page.append_line)
 
     def on_flash_done(result: str):
-        if result == "ok":
-            pass  # 主页状态条已显示成功
+        # 烧录一结束就把串口日志摆在用户面前(成功=看启动横幅验证; 失败=看设备实际输出排查)
+        if serial_page is not None:
+            show_page("serial")
+            serial_page.auto_start(result)
     flasher.flash_done.connect(on_flash_done)
 
     # ---- 托盘 ----

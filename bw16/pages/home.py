@@ -13,8 +13,85 @@ from wisland.ui.theme import W, icon_font, theme, ui_font
 from wisland.ui.widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea,
                                    Segmented, Themed, hbox, painter, vbox)
 from .base import Page
+from .common import WrapLabel
 
 Qt = QtCore.Qt
+
+
+class ClickCard(Card):
+    """可点击卡片(整卡作为展开/收起按钮)。"""
+    clicked = QtCore.Signal()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
+class WebUIPreview(QtWidgets.QWidget, Themed):
+    """设备 Web 后台样式预览(按真实后台 192.168.1.1 的配色/布局手绘的示意图)。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(170)
+        self._hook_theme()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QtGui.QPen(theme.text(0.15), 1))
+        p.setBrush(QtGui.QColor("#0b1220"))
+        p.drawRoundedRect(r, 10, 10)
+        # 顶栏(与真实后台同款绿→蓝渐变)
+        hdr = QtCore.QRectF(r.x() + 8, r.y() + 8, r.width() - 16, 24)
+        g = QtGui.QLinearGradient(hdr.left(), hdr.top(), hdr.right(), hdr.bottom())
+        g.setColorAt(0.0, QtGui.QColor("#16a34a"))
+        g.setColorAt(1.0, QtGui.QColor("#0ea5e9"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QBrush(g))
+        p.drawRoundedRect(hdr, 8, 8)
+        p.setFont(ui_font(10.5, W.DemiBold))
+        p.setPen(QtGui.QColor(255, 255, 255, 235))
+        p.drawText(hdr, Qt.AlignmentFlag.AlignCenter, "BW16 WiFi杀手 · 后台控制")
+        # 左侧: 设备状态卡
+        card = QtCore.QRectF(r.x() + 8, hdr.bottom() + 6, r.width() * 0.5 - 12, 46)
+        p.setBrush(QtGui.QColor(255, 255, 255, 18))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(card, 8, 8)
+        p.setFont(ui_font(9.5, W.DemiBold))
+        p.setPen(QtGui.QColor("#4ade80"))
+        p.drawText(QtCore.QRectF(card.x() + 8, card.y() + 3, card.width() - 16, 14),
+                   Qt.AlignmentFlag.AlignLeft, "📊 设备状态")
+        p.setFont(ui_font(9))
+        p.setPen(QtGui.QColor(226, 232, 240, 220))
+        p.drawText(QtCore.QRectF(card.x() + 8, card.y() + 18, card.width() - 16, 12),
+                   Qt.AlignmentFlag.AlignLeft, "运行 12 分 · RSSI -48dBm")
+        p.drawText(QtCore.QRectF(card.x() + 8, card.y() + 30, card.width() - 16, 12),
+                   Qt.AlignmentFlag.AlignLeft, "空闲内存 213KB · 攻击: 停止")
+        # 右侧: 攻击按钮(与真实后台同色)
+        bx = card.right() + 8
+        bw = r.right() - bx - 8
+        b1 = QtCore.QRectF(bx, hdr.bottom() + 6, bw, 20)
+        p.setBrush(QtGui.QColor("#dc2626"))
+        p.drawRoundedRect(b1, 6, 6)
+        p.setFont(ui_font(9, W.DemiBold))
+        p.setPen(QtGui.QColor(255, 255, 255, 230))
+        p.drawText(b1, Qt.AlignmentFlag.AlignCenter, "⚡ 开始解除认证攻击")
+        b2 = QtCore.QRectF(bx, b1.bottom() + 5, bw, 20)
+        p.setBrush(QtGui.QColor("#16a34a"))
+        p.drawRoundedRect(b2, 6, 6)
+        p.drawText(b2, Qt.AlignmentFlag.AlignCenter, "📡 开始信标攻击")
+        # 底部: 紧急停止条
+        b3 = QtCore.QRectF(r.x() + 8, card.bottom() + 7, r.width() - 16, 20)
+        p.setBrush(QtGui.QColor("#d97706"))
+        p.drawRoundedRect(b3, 6, 6)
+        p.drawText(b3, Qt.AlignmentFlag.AlignCenter, "⛔ 一键停止全部攻击")
+        cap = QtCore.QRectF(r.x() + 8, b3.bottom() + 4, r.width() - 16, 16)
+        p.setFont(ui_font(9))
+        p.setPen(QtGui.QColor(148, 163, 184, 230))
+        p.drawText(cap, Qt.AlignmentFlag.AlignCenter,
+                   "手机连接热点 BW16-WebUI → 浏览器打开 192.168.1.1 (网页示意图)")
 
 
 class BigButton(Hoverable):
@@ -263,13 +340,43 @@ class HomePage(Page):
         head.addWidget(imp)
         lay.addLayout(head)
 
-        self.fw_card = Card(radius=14, alpha=0.85)
+        self.fw_card = ClickCard(radius=14, alpha=0.85)
         self.fw_name = Label("", 12.5, W.DemiBold)
         self.fw_info = Label("", 11, level=2)
         self.fw_info.set_color(theme.text2())
-        fwlay = vbox(self.fw_name, self.fw_info, spacing=3)
+        self.fw_hint = Label("点击卡片展开: 两版功能对比 + Web后台样式预览 ▾", 10.5, level=2)
+        self.fw_hint.set_color(theme.text3())
+        fwlay = vbox(self.fw_name, self.fw_info, self.fw_hint, spacing=3)
         fwlay.setContentsMargins(12, 8, 12, 8)
+
+        # ---- 展开区: 固件功能对比 + Web后台样式预览(默认收起) ----
+        self.fw_extra = QtWidgets.QWidget()
+        ex = QtWidgets.QVBoxLayout(self.fw_extra)
+        ex.setContentsMargins(0, 4, 4, 2)
+        ex.setSpacing(5)
+        t1 = WrapLabel("稳定版 (日常推荐) — 纯WiFi, 内存充裕最稳定:", 11.5, W.DemiBold)
+        b1 = WrapLabel("解除认证(单目标 / 多目标循环 / 全广播) · 信标洪水 + 自定义SSID · 密码钓鱼AP(自动验证密码) · "
+                       "连接/信道干扰 · 广播黑洞 · AP洪水 · 攻击强度三档 · 攻击帧检测 · 监视器 · DeepScan · 快速抓包 · "
+                       "在线客户端 · OTA升级 · Web后台控制", 11)
+        t2 = WrapLabel("全能版 — 稳定版的全部功能, 再加蓝牙BLE:", 11.5, W.DemiBold)
+        b2 = WrapLabel("BLE设备扫描 · BLE信标洪水/弹窗(仿Apple / 小米 / 华为 / 三星 / Windows 等设备轰炸) · "
+                       "内存占用高, 长时间复杂操作更易重启 — 只在需要蓝牙功能时选", 11)
+        t3 = WrapLabel("Web后台 (两版都有): 手机连接设备热点 BW16-WebUI → 浏览器打开 192.168.1.1, 样式如下:", 11.5, W.DemiBold)
+        self.fw_preview = WebUIPreview()
+        ex.addWidget(t1)
+        ex.addWidget(b1)
+        ex.addWidget(t2)
+        ex.addWidget(b2)
+        ex.addWidget(t3)
+        ex.addWidget(self.fw_preview)
+        ex.addWidget(WrapLabel("v1.4 起两版都新增设备菜单:「按键测试」(串口输出KEY:xx) 和「上下交换」(焊反自救)", 10.5, level=2))
+        sa = ScrollArea()
+        sa.setWidget(self.fw_extra)
+        self._fw_sa = sa
+        self._fw_sa.setVisible(False)
+        fwlay.addWidget(sa)
         self.fw_card.setLayout(fwlay)
+        self.fw_card.clicked.connect(self._toggle_features)
         lay.addWidget(self.fw_card)
 
         # 串口行
@@ -307,6 +414,7 @@ class HomePage(Page):
         row2.addWidget(self.btn_help, 1)
         self.btn_logs = PillButton("日志台", glyph="\uE9D9", height=26)
         row2.addWidget(self.btn_logs)
+        self.row2 = row2
         lay.addLayout(row2)
         lay.addStretch(1)
 
@@ -366,6 +474,23 @@ class HomePage(Page):
         cfg.set("bw16.firmware", "stable" if i == 0 else "full")
         self._apply_bins()
 
+    def _toggle_features(self):
+        vis = not self._fw_sa.isVisible()
+        if vis:
+            # 展开前量好可用高度, 避免溢出(收起快捷行, 其余保持)
+            # 注意: 页面类定义了类属性 height=560(页面元数据), 会遮蔽 QWidget.height(), 必须用 geometry()
+            avail = max(120, self.geometry().height() - 330)
+            self._fw_sa.setFixedHeight(min(320, avail))
+            self.btn_help.hide()
+            self.btn_logs.hide()
+        else:
+            self.btn_help.show()
+            self.btn_logs.show()
+        self._fw_sa.setVisible(vis)
+        self.fw_hint.setText("再次点击收起 ▴" if vis else "点击卡片展开: 两版功能对比 + Web后台样式预览 ▾")
+        for _ in range(4):
+            QtWidgets.QApplication.processEvents()
+
     def _ports_changed(self, ports, sel):
         self.port_pill.set_ports(ports, sel)
 
@@ -416,9 +541,7 @@ class HomePage(Page):
 
     def _done(self, result):
         self.progress.hide()
-        if result == "dlmode":
-            if self.ctx is not None:
-                self.ctx.show_page("guide")
+        # 跳转/自动监听由 app.py 统一处理(串口页), 这里只负责本页控件复位
 
 
 class _dummy:  # noqa
