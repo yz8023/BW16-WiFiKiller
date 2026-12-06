@@ -76,6 +76,7 @@ class Flasher(QtCore.QObject):
     status = QtCore.Signal(str, str)         # kind: info / warn / err / ok
     busy_changed = QtCore.Signal(bool)
     ports_changed = QtCore.Signal(list, int)  # (ports, 选中下标)
+    port_added = QtCore.Signal(str)         # 检测到新串口插入
     driver_state = QtCore.Signal(int)        # 0 未装 / 1 已装 / 2 设备异常 / 3 正常
     flash_done = QtCore.Signal(str)          # ok / dlmode / fail
     engine_state = QtCore.Signal(str, bool)  # ('ok'|'err', 引擎文件是否齐)
@@ -84,6 +85,8 @@ class Flasher(QtCore.QObject):
         super().__init__()
         self._busy = False
         self._proc: subprocess.Popen | None = None
+        self._probe = None
+        self._probe_t: QtCore.QThread | None = None
         self._log_file = None
         self.bins: list[dict] = []
         self.sel_bin = 0
@@ -219,6 +222,7 @@ class Flasher(QtCore.QObject):
             return   # 刚好赶上用户点了烧录, 不再发提示
         if added:
             n = added[0]
+            self.port_added.emit(n)
             self.log.emit(f"[检测到设备] {n} 已插入")
             self.log.emit("  如果你正按住 BURN 插 USB 线: 保持按住 → 按一下 RST → 松开 BURN → 立刻点【开始烧录】")
             self.log.emit("  (记住: 松开BURN就点, 不用等; 点下后工具会等设备应答最多5秒, 这5秒是工具在等, 不是让你等)")
@@ -226,6 +230,48 @@ class Flasher(QtCore.QObject):
             self.status.emit("info", f"检测到设备插入({n}) — 驱动/串口已自动识别")
         elif removed:
             self.log.emit(f"[设备拔出] {removed[0]} — 串口已失效; 若正在监听会自动结束")
+
+    def probe_device(self, port: str | None = None):
+        """探测设备状态(是否已进入下载模式/固件运行中), 结果写日志。"""
+        if self._busy:
+            self.log.emit("[探测] 烧录进行中, 暂不能探测")
+            return
+        if port is None:
+            if not self.ports or self.sel_port < 0:
+                self.log.emit("[探测] 没有串口 — 插上设备后点【刷新】")
+                return
+            port = self.ports[self.sel_port].name
+        self.log.emit(f"[探测] 正在读取 {port} 的设备状态(1.5 秒)…")
+        self._probe = _ProbeWorker(port)
+        self._probe_t = QtCore.QThread()
+        self._probe.moveToThread(self._probe_t)
+        self._probe.result.connect(self._probe_done)
+        self._probe_t.started.connect(self._probe.run)
+        self._probe_t.start()
+
+    def _probe_done(self, kind: str, detail: str):
+        if self._probe_t is not None:
+            self._probe_t.quit()
+            self._probe_t.wait(800)
+            self._probe_t = None
+            self._probe = None
+        if kind == "error":
+            self.log.emit(f"[设备状态] × 串口打开失败: {detail}")
+            self.log.emit("  (可能被别的程序占用, 或驱动未装好 — 看驱动状态按钮)")
+            return
+        if kind == "dlmode":
+            self.log.emit(f"[设备状态] ✓ {detail}")
+            self.log.emit("  → 现在立刻点【开始烧录】(不用再按任何按键)")
+            self.status.emit("ok", "✓ 设备已在下载模式 — 立刻点【开始烧录】")
+        elif kind == "firmware":
+            self.log.emit(f"[设备状态] {detail}")
+            self.log.emit("  → 想烧录: 按【图解】5步断电法(断电→按住BURN→插线→按一下RST→松开BURN→立刻点烧录)")
+            self.log.emit("  → 之后回到主页点【设备状态】可再次确认是否已进入下载模式")
+            self.status.emit("info", "设备固件运行中 — 想烧录请先进下载模式(看图解)")
+        else:
+            self.log.emit(f"[设备状态] {detail}")
+            self.log.emit("  → 静默通常=设备正常运行(无输出)或刚重启; 想烧录请按【图解】进下载模式后再探测一次")
+            self.status.emit("info", "设备无下载模式特征 — 想烧录请按图解进下载模式")
 
     # ---------------- 驱动 ----------------
     def _ch341_driver_installed_win(self) -> bool:
@@ -373,6 +419,54 @@ class Flasher(QtCore.QObject):
         self.busy_changed.emit(b)
 
 
+class _ProbeWorker(QtCore.QObject):
+    """设备状态探测: 打开串口监听 1.5 秒, 判断设备当前状态。
+    0x15 心跳 = 已进入下载模式(刷入界面); 固件横幅 = 固件运行中; 其他 = 静默/未知。
+    (BURN/RST 按键本身读不到, 但按对了必然表现为 0x15 心跳 —— 以行为判定)"""
+    result = QtCore.Signal(str, str)   # (kind: dlmode/firmware/data/silent, detail)
+
+    def __init__(self, port: str):
+        super().__init__()
+        self.port = port
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        import serial
+        buf = b""
+        try:
+            ser = serial.Serial(self.port, 115200, timeout=0.2)
+        except Exception as e:
+            self.result.emit("error", str(e))
+            return
+        t0 = QtCore.QElapsedTimer()
+        t0.start()
+        try:
+            while t0.elapsed() < 1500 and not self._stop:
+                chunk = ser.read(256)
+                if chunk:
+                    buf += chunk
+        except Exception as e:
+            self.result.emit("error", str(e))
+        finally:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        if any(b == 0x15 for b in buf):
+            self.result.emit("dlmode", "收到 0x15 心跳 — 设备已在下载模式(刷入界面)等待烧录器")
+        elif b"BW16-WiFiKiller" in buf or b"pentest" in buf or b"calibration_ok" in buf:
+            self.result.emit("firmware", "看到固件启动横幅 — 设备固件正在正常运行")
+        elif buf and sum(1 for b in buf if 32 <= b < 127 or b in (9, 10, 13)) / len(buf) > 0.5:
+            self.result.emit("data", f"串口有文本输出({len(buf)} 字节, 非固件横幅)")
+        elif buf:
+            self.result.emit("data", f"串口有数据({len(buf)} 字节)")
+        else:
+            self.result.emit("silent", "串口已打开但 1.5 秒内无输出")
+
+
 class _FlashWorker(QtCore.QObject):
     done = QtCore.Signal()
 
@@ -426,28 +520,35 @@ class _FlashWorker(QtCore.QObject):
             owner.flash_done.emit("fail")
             return
 
-        # 1.5) imgtool flashloader 就位: 引擎按【工作目录根】裸文件名 stat 此文件,
-        #      缺它会在进入下载模式后报 "stat imgtool_flashloader_amebad.bin failed"。
-        #      源文件在 tools/windows/image_tool/ 下, 这里复制到工作目录根(自愈, 幂等)。
-        IMGTOOL = "imgtool_flashloader_amebad.bin"
+        # 1.5) 引擎按【工作目录根】裸文件名 stat 这些文件, 缺任一都会在进入下载模式后
+        #      报 "stat xxx failed" + "Flashloader/Flash download fail"。逐个自愈(幂等):
+        #        · imgtool_flashloader_amebad.bin  ← tools/windows/image_tool/
+        #        · km0_boot_all.bin km4_boot_all.bin ← bsp/image/PMU_bins/NONE/
+        NEED = [
+            ("imgtool_flashloader_amebad.bin", ("tools", "windows", "image_tool")),
+            ("km0_boot_all.bin", ("bsp", "image", "PMU_bins", "NONE")),
+            ("km4_boot_all.bin", ("bsp", "image", "PMU_bins", "NONE")),
+        ]
         try:
-            dst = FLASHER_DIR / IMGTOOL
-            if not dst.exists():
-                src = FLASHER_DIR / "tools" / "windows" / "image_tool" / IMGTOOL
+            for name, sub in NEED:
+                dst = FLASHER_DIR / name
+                if dst.exists():
+                    continue
+                src = FLASHER_DIR.joinpath(*sub) / name
                 if not src.exists():
                     src = None
-                    for c in FLASHER_DIR.rglob(IMGTOOL):
+                    for c in FLASHER_DIR.rglob(name):
                         src = c
                         break
                 if src is None:
-                    self.log("[错误] 缺少 imgtool_flashloader_amebad.bin(烧录器引导文件)")
-                    self.status("err", "工具文件不完整 — 请重新解压全新 zip 到新文件夹再试(杀毒软件可能误删)")
+                    self.log(f"[错误] 缺少 {name}(烧录器必需文件)")
+                    self.status("err", "工具文件不完整 — 请重新解压全新 zip 到新文件夹再试\n(杀毒软件可能误删了烧录器文件; 本次的设备操作没有问题)")
                     owner.flash_done.emit("fail")
                     return
                 shutil.copyfile(src, dst)
-                self.log("[准备] imgtool flashloader 已就位")
+                self.log(f"[准备] {name} 已就位")
         except Exception as e:
-            self.log(f"[错误] imgtool flashloader 复制失败: {e}")
+            self.log(f"[错误] 烧录器文件自愈失败: {e}")
             self.status("err", "工具文件异常 — 重新解压安装包再试")
             owner.flash_done.emit("fail")
             return
@@ -532,7 +633,7 @@ class _FlashWorker(QtCore.QObject):
             self.log("  重试口诀: 断电 → 按住BURN → 插线 → 按一下RST → 松开BURN立刻点烧录(松开就点!)")
             self.status("err", "设备没进入下载模式 — 按引导重试\n①按住[BURN]不放 ②按一下[RST] ③松开BURN ④马上点[开始烧录]")
             owner.flash_done.emit("dlmode")
-        elif "No such file or directory" in full and "imgtool" in full:
+        elif "No such file or directory" in full and ("imgtool" in full or "km0_boot_all" in full or "km4_boot_all" in full):
             self.log("=== 烧录未成功: 工具文件不完整(imgtool flashloader 缺失) ===")
             self.log("设备已正确进入下载模式, 是烧录器缺文件 — 重新解压全新 zip 到新文件夹, 注意别让杀毒软件删文件")
             self.status("err", "× 工具文件不完整 — 重新解压全新 zip 到新文件夹再试\n(本次设备已进入下载模式, 操作没问题; 杀毒软件可能误删了烧录器文件)")

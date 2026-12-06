@@ -91,6 +91,7 @@ class SerialHub(QtCore.QObject):
     """全局唯一串口监听器: 主页/串口页/烧录结束自动监听 共用这一个实例。"""
 
     line = QtCore.Signal(str)             # 一行(已解码/已标注)
+    sys_line = QtCore.Signal(str)         # 工具提示(非设备数据, 合并日志里带[提示]前缀)
     state_changed = QtCore.Signal(bool)   # 是否监听中
     closed_sig = QtCore.Signal(str)       # 结束原因(空=正常)
 
@@ -113,7 +114,7 @@ class SerialHub(QtCore.QObject):
         self.port = port
         if note:
             self.note(note)
-        self.line.emit(f"=== 开始监听 {port} @115200 ===")
+        self.sys_line.emit(f"=== 开始监听 {port} @115200 ===")
         self.reader = SerialReader(port)
         self.reader.data.connect(self._on_data)
         self.reader.closed.connect(self._on_closed)
@@ -141,13 +142,13 @@ class SerialHub(QtCore.QObject):
             self.thread = None
         self.reader = None
         self.port = None
-        self.line.emit("=== 监听结束 ===" if not reason else f"=== 监听结束: {reason} ===")
+        self.sys_line.emit("=== 监听结束 ===" if not reason else f"=== 监听结束: {reason} ===")
         self.state_changed.emit(False)
         self.closed_sig.emit(reason)
 
     def note(self, text: str):
-        """向监听输出写一条说明(非设备数据, 用于烧录结束后的引导)。"""
-        self.line.emit(text)
+        """向日志写一条工具说明(非设备数据, 用于烧录结束后的引导)。"""
+        self.sys_line.emit(text)
 
 
 class SerialPage(Page):
@@ -188,6 +189,7 @@ class SerialPage(Page):
         self.btn_toggle.clicked.connect(self._toggle)
         ctx.flasher.ports_changed.connect(self._ports_changed)
         self.hub.line.connect(self.view.append_line)
+        self.hub.sys_line.connect(self.view.append_line)
         self.hub.state_changed.connect(self._state)
         self._ports_changed(ctx.flasher.ports, ctx.flasher.sel_port)
 

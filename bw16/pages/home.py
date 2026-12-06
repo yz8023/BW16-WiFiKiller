@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+import os
+import subprocess
+import sys
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -404,6 +407,8 @@ class HomePage(Page):
         prow.addWidget(self.btn_help)
         self.btn_drv = PillButton("驱动检测中…", glyph="\uE9D9", height=28)
         prow.addWidget(self.btn_drv)
+        self.btn_state = PillButton("设备状态", glyph="\uE972", height=28)
+        prow.addWidget(self.btn_state)
         lay.addLayout(prow)
 
         # 状态条
@@ -420,34 +425,22 @@ class HomePage(Page):
         self.progress = Progress()
         lay.addWidget(self.progress)
 
-        # ---- 底部两列: 左=串口监听(设备输出) 右=工具日志, 全程可见 ----
+        # ---- 底部合并日志区: 串口+工具合并直显(带前缀), 同时写入 logs txt ----
         self.hub = ctx.serial_hub
-        bottom = QtWidgets.QHBoxLayout()
-        bottom.setSpacing(8)
-        # 左列: 串口监听
-        left = QtWidgets.QVBoxLayout()
-        left.setSpacing(4)
+        bottom = QtWidgets.QVBoxLayout()
+        bottom.setSpacing(4)
         lhead = QtWidgets.QHBoxLayout()
         lhead.setSpacing(6)
-        lhead.addWidget(Label("串口监听(设备输出)", 11.5, W.DemiBold), 1)
+        lhead.addWidget(Label("运行日志(串口[串口] + 工具[工具] 合并) — 实时直显, 同时写入 logs 文件夹", 11.5, W.DemiBold), 1)
         self.btn_mon = PillButton("开始监听", height=22)
         lhead.addWidget(self.btn_mon)
-        left.addLayout(lhead)
-        self.serial_view = LogView()
-        self.serial_view.setFixedHeight(126)
-        left.addWidget(self.serial_view)
-        bottom.addLayout(left, 1)
-        # 右列: 工具日志
-        right = QtWidgets.QVBoxLayout()
-        right.setSpacing(4)
-        rhead = QtWidgets.QHBoxLayout()
-        rhead.setSpacing(6)
-        rhead.addWidget(Label("工具日志(烧录/诊断全程) — 无需跳页, 就在这里看", 11.5, W.DemiBold), 1)
-        right.addLayout(rhead)
-        self.log_view = LogView()
-        self.log_view.setFixedHeight(126)
-        right.addWidget(self.log_view)
-        bottom.addLayout(right, 1)
+        self.btn_openlog = PillButton("打开日志", height=22)
+        lhead.addWidget(self.btn_openlog)
+        bottom.addLayout(lhead)
+        self.log_view = LogView()          # 合并视图(串口+工具)
+        self.log_view.setFixedHeight(150)
+        bottom.addWidget(self.log_view)
+        self.serial_view = self.log_view   # 兼容旧引用(自动监听等提示都进合并区)
         self.bottom_w = QtWidgets.QWidget()
         self.bottom_w.setLayout(bottom)
         lay.addWidget(self.bottom_w)
@@ -459,14 +452,17 @@ class HomePage(Page):
         self.btn_detect.clicked.connect(self._detect)
         self.btn_help.clicked.connect(lambda: ctx.show_page("guide"))
         self.btn_drv.clicked.connect(lambda: ctx.show_page("drivers"))
+        self.btn_state.clicked.connect(self._probe_state)
         self.btn_mon.clicked.connect(self._toggle_mon)
         self.port_pill.port_changed.connect(self._port_changed)
         self.cta.clicked.connect(self._flash)
         self.auto.toggled.connect(self._auto_toggled)
 
-        self.hub.line.connect(self.serial_view.append_line)
+        self.hub.line.connect(lambda ln: self.log_view.append_line(f"[串口] {ln}"))
+        self.hub.sys_line.connect(lambda ln: self.log_view.append_line(f"[提示] {ln}"))
         self.hub.state_changed.connect(self._mon_state)
-        fl.log.connect(self.log_view.append_line)
+        fl.log.connect(lambda ln: self.log_view.append_line(f"[工具] {ln}"))
+        self.btn_openlog.clicked.connect(self._open_logs)
 
         fl.ports_changed.connect(self._ports_changed)
         fl.status.connect(self.status.set_status)
@@ -527,6 +523,28 @@ class HomePage(Page):
         self.fw_hint.setText("再次点击收起 ▴" if vis else "点击卡片展开: 两版功能对比 + Web后台样式预览 ▾")
         for _ in range(4):
             QtWidgets.QApplication.processEvents()
+
+    def _probe_state(self):
+        fl = self.ctx.flasher
+        if fl._busy:
+            self.log_view.append_line("[提示] 烧录进行中, 暂不能探测设备状态")
+            return
+        if not fl.ports or fl.sel_port < 0:
+            self.log_view.append_line("[提示] 没有串口 — 插上设备后点【刷新】")
+            return
+        if self.hub.running():
+            self.hub.stop(join=True)   # 探测需要独占串口
+        fl.probe_device()
+
+    def _open_logs(self):
+        from bw16.paths import LOGS_DIR
+        LOGS_DIR.mkdir(exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(str(LOGS_DIR))          # noqa: S606
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(LOGS_DIR)])
+        else:
+            subprocess.Popen(["xdg-open", str(LOGS_DIR)])
 
     def _toggle_mon(self):
         if self.hub.running():

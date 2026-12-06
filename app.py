@@ -222,6 +222,35 @@ def main() -> int:
     # flasher 信号 -> 日志页
     flasher.log.connect(log_page.append_line)
 
+    # ---- 会话合并日志(串口+工具 -> logs txt) ----
+    from datetime import datetime as _dt
+    from bw16.paths import LOGS_DIR as _LOGS
+    _LOGS.mkdir(exist_ok=True)
+    _sess_path = _LOGS / ("assistant_%s.log" % _dt.now().strftime("%Y%m%d_%H%M%S"))
+
+    def _sess(prefix: str, ln: str):
+        try:
+            with open(_sess_path, "a", encoding="utf-8") as f:
+                f.write("%s [%s] %s\n" % (_dt.now().strftime("%H:%M:%S"), prefix, ln))
+        except Exception:
+            pass
+
+    flasher.log.connect(lambda ln: _sess("工具", ln))
+    ctx.serial_hub.line.connect(lambda ln: _sess("串口", ln))
+    ctx.serial_hub.sys_line.connect(lambda ln: _sess("提示", ln))
+    _sess("提示", f"本次会话日志: {_sess_path}")
+    ctx.session_log_path = _sess_path
+
+    # ---- 检测到新设备插入 → 自动探测设备状态(是否已进下载模式) ----
+    def _on_port_added(name: str):
+        if ctx.serial_hub is not None and ctx.serial_hub.running():
+            return                      # 监听中已能看到 0x15 心跳, 不重复探测
+        def _go():
+            if not flasher._busy:
+                flasher.probe_device(name)
+        QtCore.QTimer.singleShot(800, _go)   # 等驱动稳定
+    flasher.port_added.connect(_on_port_added)
+
     def on_flash_done(result: str):
         # 烧录一结束自动开始监听设备串口(主页左下角与串口页同步可见)
         # 成功=看启动横幅验证; 失败=看设备实际输出排查 —— 用户不用手动操作

@@ -258,6 +258,47 @@ def run_selftest(app, ctx) -> int:
     for _ in range(6):
         app.processEvents()
         _t.sleep(0.02)
+    # v1.8.6: 合并日志(前缀) + 会话txt + 设备状态按钮 + boot镜像在位 + 移出140ms收起
+    check("设备状态按钮存在", hasattr(home, "btn_state"))
+    check("打开日志按钮存在", hasattr(home, "btn_openlog"))
+    ctx.serial_hub.line.emit("hello-device")
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("合并日志带[串口]前缀", "[串口] hello-device" in home.log_view.toPlainText())
+    from bw16.paths import LOGS_DIR as _LOGS2
+    sess = getattr(ctx, "session_log_path", None)
+    check("会话合并txt已建立并写入", sess is not None and Path(sess).exists()
+          and "串口" in Path(sess).read_text(encoding="utf-8", errors="ignore"))
+    from bw16.paths import FLASHER_DIR as _FD3
+    check("boot引导镜像在位(km0/km4)", (_FD3 / "km0_boot_all.bin").exists()
+          and (_FD3 / "km4_boot_all.bin").exists())
+    home.log_view.clear()
+    flasher.probe_device("/nonexistent-port-xyz")
+    for _ in range(15):
+        app.processEvents()
+        _t.sleep(0.05)
+    check("设备状态探测错误有提示", "[设备状态]" in home.log_view.toPlainText(),
+          home.log_view.toPlainText()[-60:].replace(chr(10), ' / '))
+    if not island.expanded:
+        island.expand("home")
+        for _ in range(5):
+            app.processEvents()
+            _t.sleep(0.02)
+    _m0 = island.expand_mode()
+    island.set_expand_mode("hover")          # 图钉常驻不被移出收起是正确行为, 测试临时切 hover
+    island._collapse_on_leave()
+    check("移出收起: 立即生效", island.expanded is False)
+    for _ in range(8):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("移出收起: 140ms后保持收起(无悬停重开)", island.expanded is False)
+    island.set_expand_mode(_m0)
+    island.expand("home")
+    for _ in range(6):
+        app.processEvents()
+        _t.sleep(0.02)
+
     import bw16.pages.guide as _gmod
     _gsrc = open(_gmod.__file__, encoding="utf-8").read()
     check("图解讲清5秒语义(松开就点)", "松开就点" in _gsrc and "这5秒是工具在等" in _gsrc)

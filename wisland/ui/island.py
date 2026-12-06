@@ -232,6 +232,10 @@ class Island(QtWidgets.QWidget):
         self.pages = pages
         self.page_by_key = {pg.key: pg for pg in pages}
 
+        # [BW16 补丁] 鼠标移出窗口 140ms 后自动收起(用户可能去操作其他界面);
+        # 图钉常驻(always)不受影响 —— collapse() 自己会判断
+        self._leave_t = QtCore.QTimer(self, singleShot=True, interval=140, timeout=self._collapse_on_leave)
+
         # ---- 几何状态 ----
         self.edge: str = cfg.get("island.edge", "top")
         if self.edge not in ("top", "bottom", "left", "right"):
@@ -421,6 +425,19 @@ class Island(QtWidgets.QWidget):
             self._defer_show(self.pages[self.stack.currentIndex()])
             self.expanded_changed.emit(True)
         self._kick()
+
+    def _collapse_on_leave(self):
+        if self.expanded and QtWidgets.QApplication.activePopupWidget() is None:
+            self.collapse()
+
+    def enterEvent(self, e):
+        self._leave_t.stop()
+
+    def leaveEvent(self, e):
+        # [BW16 补丁] 鼠标移出窗口 → 140ms 后收起(用户可能去操作其他界面);
+        # 有弹出菜单(右键菜单)时不收起; 图钉常驻由 collapse() 自行判断
+        if self.expanded and QtWidgets.QApplication.activePopupWidget() is None:
+            self._leave_t.start()
 
     def collapse(self):
         if not self.expanded or self.pinned():     # 图钉：保持展开
