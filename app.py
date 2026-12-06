@@ -161,6 +161,18 @@ def main() -> int:
         os.environ.setdefault("BW16_MOCK_ENGINE", str(Path(os.environ.get("SELFTEST_OUT", "/tmp/bw16_selftest")) / "mock_engine.sh"))
     QtWidgets.QApplication.setApplicationName("BW16Flasher")
     app = QtWidgets.QApplication(sys.argv)
+
+    # ---- [v1.9.1] 配置治愈: v1.8.7~v1.9.0 发布包里的 config.json 被自测毒化 ----
+    # (collapse_out_ms=99999999 → 永不自动收起; expand_mode=always+pinned → 悬停即展开)
+    # 检测到毒签名就恢复默认, 用户的边/位置/主题等其余配置保留不动。
+    try:
+        _out_ms = cfg.get("island.collapse_out_ms", 140)
+        if not isinstance(_out_ms, int) or _out_ms > 5000:
+            cfg.set("island.collapse_out_ms", 140)          # 移出 140ms 收起(硬需求)
+            cfg.set("island.expand_mode", "hover")
+            cfg.set("island.pinned", False)
+    except Exception:
+        pass
     app.setQuitOnLastWindowClosed(False)
 
     # ---- 烧录后端 ----

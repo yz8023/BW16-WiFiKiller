@@ -50,7 +50,7 @@ def run_selftest(app, ctx) -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     island = ctx.island
     from wisland.core.config import cfg as _cfg
-    _cfg.set("island.collapse_out_ms", 99999999)   # 自测期间禁用"移出收起"(专项块里临时开测)
+    _cfg.set("island.collapse_out_ms", 99999999, save=False)   # 自测期间禁用"移出收起"(仅内存! v1.9.0 曾落盘毒化发布包)
     flasher = ctx.flasher
 
     # 让岛展开: expand_mode=always, 等弹簧收束
@@ -92,6 +92,7 @@ def run_selftest(app, ctx) -> int:
     check("自动烧录默认关", home.auto.on is False and cfg_default is True,
           f"on={home.auto.on} cfg={_cfgval}")
     check("固件包就位(v1.6.1双+恢复v1.4)", len(ctx.flasher.bins) == 3, str([b["name"] for b in ctx.flasher.bins]))
+
     check("状态条初始 info", home.status.kind == "info", home.status.text[:30])
 
     # 主题切换
@@ -288,7 +289,7 @@ def run_selftest(app, ctx) -> int:
             app.processEvents()
             _t.sleep(0.02)
     # v1.8.7: 移出 140ms 收起对所有模式生效(轮询 + force), 图钉模式也能收
-    _cfg.set("island.collapse_out_ms", 140)        # 临时恢复真实行为
+    _cfg.set("island.collapse_out_ms", 140, save=False)        # 临时恢复真实行为(仅内存)
     _was_pinned = island.pinned()
     island.set_expand_mode("always")
     if not island.expanded:
@@ -302,7 +303,7 @@ def run_selftest(app, ctx) -> int:
     island._out_since = _mono.monotonic() - 1.0
     island._poll_hover()
     check("图钉模式移出也强制收起(force)", island.expanded is False)
-    _cfg.set("island.collapse_out_ms", 99999999)   # 恢复禁用, 后续可见性断言不受影响
+    _cfg.set("island.collapse_out_ms", 99999999, save=False)   # 恢复禁用, 后续可见性断言不受影响(仅内存)
     island.set_expand_mode("hover" if not _was_pinned else "always")
     island.expand("home")
     for _ in range(6):
@@ -408,6 +409,18 @@ def run_selftest(app, ctx) -> int:
         app.processEvents()
         _t.sleep(0.02)
     island.grab().save(str(OUT / "final_home.png"))
+
+    # [v1.9.1] 配置卫生收尾: 自测不得留下任何配置文件
+    # (v1.9.0 教训: 自测把 collapse_out_ms=99999999/expand_mode=always 存进 config.json 并被打进发布包
+    #  → 用户端"永不自动收起", v1.8.7 的修复代码被脏配置整个废掉)
+    try:
+        _cfgp = Path(__file__).resolve().parent / "config.json"
+        if _cfgp.exists():
+            _cfgp.unlink()
+    except Exception:
+        pass
+    _cfg_left = (Path(__file__).resolve().parent / "config.json").exists()
+    check("配置卫生(自测未留下 config.json)", not _cfg_left, f"exists={_cfg_left}")
 
     _p("\n===== SELFTEST SUMMARY =====")
     _p(f"PASS: {len(OK)}  FAIL: {len(FAIL)}")
