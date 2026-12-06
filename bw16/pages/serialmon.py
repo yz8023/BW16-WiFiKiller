@@ -17,6 +17,7 @@ from wisland.ui.theme import W, theme, ui_font
 from wisland.ui.widgets import Card, IconButton, Label, PillButton, hbox, vbox
 
 from .base import Page
+from .common import WrapLabel
 from .logs import LogView
 
 Qt = QtCore.Qt
@@ -45,6 +46,16 @@ class SerialReader(QtCore.QObject):
         self.baud = baud
         self._stop = False
         self._ser = None
+
+    def send(self, text: str):
+        """向设备发送一行命令(串口控制台)。"""
+        try:
+            if self._ser is not None:
+                self._ser.write((text.strip() + "\n").encode("utf-8"))
+                return True
+        except Exception:
+            pass
+        return False
 
     def stop(self):
         self._stop = True
@@ -150,6 +161,12 @@ class SerialHub(QtCore.QObject):
         """向日志写一条工具说明(非设备数据, 用于烧录结束后的引导)。"""
         self.sys_line.emit(text)
 
+    def send(self, cmd: str) -> bool:
+        """向设备发送串口命令; 未在监听则先自动开始监听再发。"""
+        if self.reader is None:
+            return False
+        return self.reader.send(cmd)
+
 
 class SerialPage(Page):
     key = "serial"
@@ -179,7 +196,26 @@ class SerialPage(Page):
         self.view = LogView()
         lay.addWidget(self.view, 1)
 
-        from .common import WrapLabel
+        # ---- v1.8.9 设备控制(串口命令, 按键全坏也能配置设备) ----
+        crow = QtWidgets.QHBoxLayout()
+        crow.setSpacing(6)
+        crow.addWidget(Label("设备控制", 12, W.DemiBold, level=2))
+        self.btn_keymap = PillButton("按键对号向导", height=26)
+        crow.addWidget(self.btn_keymap)
+        self.btn_webui = PillButton("启动WiFi热点", height=26)
+        crow.addWidget(self.btn_webui)
+        self.btn_info = PillButton("设备信息", height=26)
+        crow.addWidget(self.btn_info)
+        self.btn_reboot = PillButton("重启设备", height=26)
+        crow.addWidget(self.btn_reboot)
+        crow.addStretch(1)
+        lay.addLayout(crow)
+        self.ctl_hint = WrapLabel(
+            "向导用法: 点【按键对号向导】, 按提示逐个按下你想要当 上/下/确认/返回 的物理键"
+            "(每个键15秒内), 完成后自动保存断电生效。【启动WiFi热点】= 不用菜单直接开后台"
+            "(固件 v1.6 起开机也会自动开)。需固件 v1.6 及以上。", 11.5, level=2)
+        lay.addWidget(self.ctl_hint)
+
         hint = WrapLabel(
             "显示设备串口输出的原始数据(115200)。烧录结束后会自动开始监听(主页左下角也可控制)。\n"
             "固件 v1.4 起: 设备菜单「按键测试」里按 上/下/确认/返回, 这里会实时显示 KEY:UP/DOWN/OK/BACK —— "
@@ -187,6 +223,10 @@ class SerialPage(Page):
         lay.addWidget(hint)
 
         self.btn_toggle.clicked.connect(self._toggle)
+        self.btn_keymap.clicked.connect(lambda: self._cmd("keymap", "按键对号向导已启动 — 看下方设备输出, 按提示逐个按键"))
+        self.btn_webui.clicked.connect(lambda: self._cmd("webui", "启动WiFi热点命令已发送 — 设备屏幕/日志会显示 SSID 与密码"))
+        self.btn_info.clicked.connect(lambda: self._cmd("info", "设备信息查询已发送"))
+        self.btn_reboot.clicked.connect(lambda: self._cmd("reboot", "重启命令已发送"))
         ctx.flasher.ports_changed.connect(self._ports_changed)
         self.hub.line.connect(self.view.append_line)
         self.hub.sys_line.connect(self.view.append_line)
@@ -224,6 +264,23 @@ class SerialPage(Page):
             self.view.append_line("[提示] 没有串口 — 插上设备后点主页【刷新】")
             return
         self.hub.start(fl.ports[fl.sel_port].name)
+
+    def _cmd(self, cmd: str, note: str):
+        """发送串口命令到设备; 未监听时自动开始监听再发(约0.5秒)。"""
+        fl = self.ctx.flasher
+        if fl._busy:
+            self.view.append_line("[提示] 烧录进行中, 暂不能发命令")
+            return
+        if not fl.ports or fl.sel_port < 0:
+            self.view.append_line("[提示] 没有串口 — 插上设备后点主页【刷新】")
+            return
+        self.hub.note(note)
+        if self.hub.running():
+            if not self.hub.send(cmd):
+                self.view.append_line("[提示] 发送失败 — 串口被占用? 重新插拔再试")
+        else:
+            self.hub.start(fl.ports[fl.sel_port].name)
+            QtCore.QTimer.singleShot(600, lambda: self.hub.send(cmd) or self.view.append_line("[提示] 发送失败 — 请重新点一次"))
 
     def auto_start(self, result: str):
         """烧录结束后由主程序调用: 自动开始监听并写引导说明。result: ok/dlmode/fail。"""

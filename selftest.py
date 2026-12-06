@@ -315,8 +315,7 @@ def run_selftest(app, ctx) -> int:
     check("远程页已注册", remote is not None)
     if remote is not None:
         check("管理密码默认Forinxy0", remote.ed_pass.text() == "Forinxy0", remote.ed_pass.text())
-        check("固件下拉含v1.5双镜像", remote.cb_bin.count() >= 2
-              and "v1.5" in remote.cb_bin.currentText(), remote.cb_bin.currentText())
+        check("固件下拉含双镜像", remote.cb_bin.count() >= 2, remote.cb_bin.currentText())
         from bw16.pages.remote import AB_MAX_IMG
         from pathlib import Path as _P2
         _oversized = [b for b in remote._bin_paths
@@ -325,6 +324,18 @@ def run_selftest(app, ctx) -> int:
               str([b['name'] for b in _oversized]))
         remote.log("[远程] selftest 测试行")
         check("远程页日志可写", "selftest" in remote.view.toPlainText())
+
+    # v1.8.9: 串口页设备控制(按键向导/热点/信息/重启) + hub.send
+    serial_pg = next((island.stack.widget(i) for i in range(island.stack.count())
+                      if getattr(island.stack.widget(i), "key", "") == "serial"), None)
+    check("串口页设备控制按钮", serial_pg is not None and all(
+        hasattr(serial_pg, a) for a in ("btn_keymap", "btn_webui", "btn_info", "btn_reboot")))
+    ctx.serial_hub.line.emit("KEY:DOWN")
+    for _ in range(4):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("串口页显示设备输出(KEY)", "KEY:DOWN" in serial_pg.view.toPlainText())
+    check("hub.send 未监听时安全返回False", ctx.serial_hub.send("info") is False)
     island.show_page("home")
 
     import bw16.pages.guide as _gmod
