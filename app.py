@@ -1,0 +1,300 @@
+# -*- coding: utf-8 -*-
+"""BW16 烧录助手 v1.7 —— 灵动岛主程序。
+
+UI 模板参考并复用开源项目 wisland (MIT) https://github.com/AsamiAkito/wisland
+Copyright (c) 2026 wisland contributors —— 按其许可要求, 衍生作品保留其版权声明。
+
+--selftest: 无界面自测(离屏), 构建页面/切换/模拟烧录并截图, 供发布前验证。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from wisland.core.config import CONFIG_PATH, cfg
+from wisland.ui.island import Island
+from wisland.ui.theme import THEME_NAMES, theme
+from wisland.ui.widgets import IconButton
+
+from bw16.flasher import Flasher
+from bw16.pages import PAGES, AboutPage, DriversPage, GuidePage, HomePage, LogsPage
+from bw16.paths import APP_NAME, APP_VER
+
+Qt = QtCore.Qt
+
+
+class Ctx(SimpleNamespace):
+    flasher: Flasher
+    island: Island
+    log_page: LogsPage
+
+
+def _close_on_outside_click(m: QtWidgets.QMenu):
+    """灵动岛不抢焦点, Qt 的"点外面关闭菜单"不会触发;轮询鼠标键, 点到菜单外就关闭。
+    (复用 wisland 实现; 非 Windows 自测环境跳过)"""
+    import ctypes
+    if sys.platform != "win32":
+        return
+    u32 = ctypes.WinDLL("user32")
+    st = {"armed": False}
+    t = QtCore.QTimer(m)
+    t.setInterval(25)
+
+    def down() -> bool:
+        return any(u32.GetAsyncKeyState(k) & 0x8000 for k in (0x01, 0x02, 0x04))
+
+    def tick():
+        if not m.isVisible():
+            t.stop()
+            return
+        if down():
+            st["armed"] = True
+        elif st["armed"] and not down():
+            m.close()
+            t.stop()
+
+    t.timeout.connect(tick)
+    t.start()
+
+
+def styled_menu(parent=None) -> QtWidgets.QMenu:
+    """主题化右键菜单(复用 wisland 样式)。"""
+    m = QtWidgets.QMenu(parent)
+    _close_on_outside_click(m)
+    m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    m.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+    m.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+    bg, fg, sel = theme.menu_qss()
+    m.setStyleSheet(
+        f"QMenu{{background:{bg};border-radius:14px;padding:6px;color:{fg};"
+        f"font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"
+        f"QMenu::item{{padding:6px 22px 6px 14px;border-radius:9px}}"
+        f"QMenu::item:selected{{background:{sel}}}"
+        f"QMenu::item:disabled{{color:gray}}"
+        "QMenu::separator{height:6px;background:transparent}"
+        "QMenu::indicator{width:0}")
+    return m
+
+
+def build_menu(island: Island, ctx: Ctx) -> QtWidgets.QMenu:
+    menu = styled_menu()
+    # 展开方式
+    xm = menu.addMenu("展开方式")
+    for mode, label in (("hover", "悬停展开"), ("always", "常驻展开"), ("never", "保持收起")):
+        a = xm.addAction(("✓  " if cfg.get("island.expand_mode", "hover") == mode else "    ") + label)
+        a.triggered.connect(lambda _=False, m2=mode: island.set_expand_mode(m2))
+    # 主题
+    tm = menu.addMenu("主题")
+    for mode, label in THEME_NAMES:
+        a = tm.addAction(("✓  " if cfg.get("island.theme", "auto") == mode else "    ") + label)
+        a.triggered.connect(lambda _=False, m2=mode: (cfg.set("island.theme", m2), theme.set_mode(m2)))
+    # 收起态视图
+    vm = menu.addMenu("收起态显示")
+    cur = cfg.get("island.compact_view", "clock")
+    for mode, label in (("clock", "时间"), ("pet", "小形象")):
+        a = vm.addAction(("✓  " if cur == mode else "    ") + label)
+        a.triggered.connect(lambda _=False, m2=mode: (cfg.set("island.compact_view", m2),
+                                                      ctx.island.compact.set_view(m2)))
+    menu.addAction("编辑配置 config.json").triggered.connect(
+        lambda: os.startfile(str(CONFIG_PATH)) if os.name == "nt" else None)
+    menu.addAction("重新加载配置").triggered.connect(cfg.load)
+    a = menu.addAction("开机自启")
+    a.setCheckable(True)
+    a.setChecked(bool(cfg.get("bw16.auto_start", False)))
+    a.triggered.connect(lambda on: (cfg.set("bw16.auto_start", on), set_auto_start(on)))
+    menu.addSeparator()
+    menu.addAction("打开日志夹", open_logs)
+    menu.addSeparator()
+    menu.addAction("关于").triggered.connect(lambda: ctx.show_page("about"))
+    menu.addAction(f"退出 {APP_NAME}").triggered.connect(QtWidgets.QApplication.instance().quit)
+    return menu
+
+
+def open_logs():
+    from bw16.paths import LOGS_DIR
+    LOGS_DIR.mkdir(exist_ok=True)
+    if os.name == "nt":
+        os.startfile(str(LOGS_DIR))  # noqa: S606
+
+
+def set_auto_start(on: bool):
+    """开机自启: 写 HKCU Run 键(指向当前 pythonw + app.py)。"""
+    try:
+        if os.name != "nt":
+            return
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
+        if on:
+            exe = sys.executable.replace("python.exe", "pythonw.exe")
+            val = f'"{exe}" "{os.path.join(str(os.path.dirname(os.path.abspath(__file__))), "app.py")}"'
+            winreg.SetValueEx(key, "BW16Flasher", 0, winreg.REG_SZ, val)
+        else:
+            try:
+                winreg.DeleteValue(key, "BW16Flasher")
+            except FileNotFoundError:
+                pass
+        winreg.CloseKey(key)
+    except Exception:
+        traceback.print_exc()
+
+
+def main() -> int:
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
+    if "--selftest" in sys.argv:
+        os.environ.setdefault("BW16_MOCK_ENGINE", str(Path(os.environ.get("SELFTEST_OUT", "/tmp/bw16_selftest")) / "mock_engine.sh"))
+    QtWidgets.QApplication.setApplicationName("BW16Flasher")
+    app = QtWidgets.QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+
+    # ---- 烧录后端 ----
+    # 单实例锁(与 wisland 同款)。带陈旧锁自恢复:
+    # 断电/强杀/杀毒截杀后锁文件可能残留, 若 PID 判活不可靠(如 wine)会永远"已在运行"。
+    # 策略: 1.5 秒内重试; 仍锁则删除锁文件再试最后一次 —— 真双开的最坏情形是出两个岛, 可接受。
+    import time as _time
+    from pathlib import Path as _P
+    data_dir = _P(__file__).resolve().parent / "data"
+    data_dir.mkdir(exist_ok=True)
+    lock_path = data_dir / "bw16.lock"
+    lock = QtCore.QLockFile(str(lock_path))
+    lock.setStaleLockTime(0)
+    locked = lock.tryLock(120)
+    if not locked:
+        _time.sleep(0.5)
+        lock2 = QtCore.QLockFile(str(lock_path))
+        lock2.setStaleLockTime(0)
+        locked = lock2.tryLock(120)
+        if not locked:
+            try:
+                lock_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            lock3 = QtCore.QLockFile(str(lock_path))
+            lock3.setStaleLockTime(0)
+            locked = lock3.tryLock(120)
+            if not locked:
+                print("BW16 烧录助手已在运行")
+                return 0
+
+    flasher = Flasher()
+
+    # ---- 页面 ----
+    ctx = Ctx(flasher=flasher, island=None, log_page=None)
+
+    pages = []
+    for cls in PAGES:
+        pg = cls(ctx)
+        pages.append(pg)
+    home = next(p for p in pages if isinstance(p, HomePage))
+    log_page = next(p for p in pages if isinstance(p, LogsPage))
+    about = next(p for p in pages if isinstance(p, AboutPage))
+    ctx.log_page = log_page
+
+    def show_page(key: str):
+        if ctx.island is not None:
+            ctx.island.show_page(key)
+
+    ctx.show_page = show_page
+
+    # ---- 灵动岛 ----
+    island = Island(pages)
+    ctx.island = island
+    island.setWindowTitle(APP_NAME)
+
+    # flasher 信号 -> 日志页
+    flasher.log.connect(log_page.append_line)
+
+    def on_flash_done(result: str):
+        if result == "ok":
+            pass  # 主页状态条已显示成功
+    flasher.flash_done.connect(on_flash_done)
+
+    # ---- 托盘 ----
+    tray = QtWidgets.QSystemTrayIcon()
+    icon = QtGui.QIcon()
+    pm = QtGui.QPixmap(64, 64)
+    pm.fill(QtCore.Qt.GlobalColor.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    g = QtGui.QLinearGradient(0, 0, 64, 64)
+    g.setColorAt(0, QtGui.QColor("#ff5a4e"))
+    g.setColorAt(1, QtGui.QColor("#ff7a3d"))
+    p.setBrush(QtGui.QBrush(g))
+    p.setPen(QtCore.Qt.PenStyle.NoPen)
+    p.drawRoundedRect(4, 4, 56, 56, 16, 16)
+    p.setFont(ui_font_tray(30))
+    p.setPen(QtGui.QColor("white"))
+    p.drawText(pm.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, "B")
+    p.end()
+    icon.addPixmap(pm)
+    tray.setIcon(icon)
+    tray.setToolTip(f"{APP_NAME} {APP_VER}")
+    tm = QtWidgets.QMenu()
+    tm.addAction("显示主页", lambda: show_page("home"))
+    tm.addAction("日志台", lambda: show_page("logs"))
+    tm.addAction("关于", lambda: show_page("about"))
+    tm.addSeparator()
+    tm.addAction("退出", app.quit)
+    tray.setContextMenu(tm)
+    tray.activated.connect(lambda reason: show_page("home") if reason == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger else None)
+    tray.show()
+
+    # ---- 右键菜单 ----
+    def show_menu(pos):
+        m = build_menu(island, ctx)
+        island.locks.add("menu")
+        m.aboutToHide.connect(lambda: island.locks.discard("menu"))
+        m.popup(pos)
+
+    island.menu_requested.connect(show_menu)
+
+    # 全局热键(Ctrl+Alt+B): 展开/收起
+    island.hotkey.connect(lambda name: island.collapse() if island.expanded else island.expand())
+
+    island.show()
+
+    # 自检日志
+    flasher.log.emit(f"=== BW16 烧录助手 {APP_VER} 启动 ===")
+    flasher.log.emit("提示: 第一次烧录前请先确认 CH340 驱动已安装(驱动页一键安装)")
+    (engine_state, ok) = flasher.check_engine()
+    if ok:
+        flasher.log.emit("[自检] 烧录引擎: ✓")
+        flasher.log.emit(f"[自检] 固件: {len(flasher.bins)} 个")
+
+    # ---- --selftest 模式 ----
+    if "--selftest" in sys.argv:
+        from selftest import run_selftest
+        return run_selftest(app, ctx)
+
+    return app.exec()
+
+
+def ui_font_tray(px: float):
+    from wisland.ui.theme import ui_font, W
+    return ui_font(px, W.DemiBold)
+
+
+if __name__ == "__main__":
+    code = 1
+    try:
+        code = main()
+    except SystemExit as e:
+        code = int(e.code or 0)
+    except Exception:
+        try:
+            traceback.print_exc()
+        except Exception:
+            pass
+        try:
+            from bw16.paths import LOGS_DIR
+            LOGS_DIR.mkdir(exist_ok=True)
+            (LOGS_DIR / "crash.log").write_text(traceback.format_exc(), encoding="utf-8")
+        except Exception:
+            pass
+        code = 1
+    sys.exit(code)

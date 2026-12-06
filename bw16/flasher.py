@@ -1,0 +1,495 @@
+# -*- coding: utf-8 -*-
+"""烧录后端:调用 realtek 引擎 upload_image_tool_windows.exe(与 v1.6 同一命令行/判定,移植自 main.cpp)。
+
+命令行: upload_image_tool_windows.exe <工作目录> <COM口> Ai-Thinker_BW16 Enable|Disable Enable|Disable 115200
+  - 第 4/5 参数 = 自动复位开关(自动烧录开启时 Enable;默认关闭)
+  - 固件先复制为 flasher/km0_km4_image2.bin 再烧录
+判定(与 v1.6 完全一致):
+  输出含 "All images are sent successfully"            -> ok
+  输出含 "Device not supports Auto Upload Mode" 且自动  -> 自动改手动重试一次
+  输出含 "Enter Uart Download Mode"                     -> dlmode(没进下载模式)
+  其他                                                  -> fail(诚实判定,不假成功)
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from PySide6 import QtCore
+
+from .paths import (DRIVER_DIR, ENGINE_EXE, ENGINE_WORKDIR, FLASHER_DIR, FIRMWARE_DIR,
+                    LOGS_DIR, TARGET_BIN)
+
+Qt = QtCore.Qt
+
+OK_MARK = "All images are sent successfully"
+DLMODE_MARK = "Enter Uart Download Mode"
+NOAUTO_MARK = "Device not supports Auto Upload Mode"
+CH340_VID_PID = {(0x1A86, 0x7523), (0x1A86, 0x7522)}
+
+
+class PortInfo:
+    __slots__ = ("name", "desc", "ch340")
+
+    def __init__(self, name: str, desc: str = "", ch340: bool = False):
+        self.name = name
+        self.desc = desc
+        self.ch340 = ch340
+
+
+def enumerate_ports() -> list[PortInfo]:
+    """枚举系统串口;CH340(1A86:7523/7522)单独标记。非 Windows 下同样可用(开发自测)。"""
+    try:
+        from serial.tools import list_ports
+        out = []
+        for p in list_ports.comports():
+            vid = getattr(p, "vid", None)
+            pid = getattr(p, "pid", None)
+            ch = (vid, pid) in CH340_VID_PID
+            out.append(PortInfo(p.device, p.description or "", ch))
+        # CH340 排前面
+        out.sort(key=lambda x: (not x.ch340, x.name))
+        return out
+    except Exception:
+        return []
+
+
+def read_bin_signature(path: Path) -> str | None:
+    """固件魔数:官方 SDK 生成 bin 前 8 字节为 '81958711'(与 v1.6 校验一致)。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+        return head.decode("ascii", "ignore") if head else None
+    except Exception:
+        return None
+
+
+class Flasher(QtCore.QObject):
+    """烧录控制器。所有 UI 交互只通过信号返回;工作线程内不做任何 UI 操作。"""
+
+    log = QtCore.Signal(str)                 # 一行日志
+    status = QtCore.Signal(str, str)         # kind: info / warn / err / ok
+    busy_changed = QtCore.Signal(bool)
+    ports_changed = QtCore.Signal(list, int)  # (ports, 选中下标)
+    driver_state = QtCore.Signal(int)        # 0 未装 / 1 已装 / 2 设备异常 / 3 正常
+    flash_done = QtCore.Signal(str)          # ok / dlmode / fail
+    engine_state = QtCore.Signal(str, bool)  # ('ok'|'err', 引擎文件是否齐)
+
+    def __init__(self):
+        super().__init__()
+        self._busy = False
+        self._proc: subprocess.Popen | None = None
+        self._log_file = None
+        self.bins: list[dict] = []
+        self.sel_bin = 0
+        self.ports: list[PortInfo] = []
+        self.sel_port = -1
+        self.scan_bins()
+        # 引擎状态延迟检查: HomePage 构造完成后主动调用 check_engine(),
+        # 否则这里的信号没有接收者, 用户永远看不到"引擎缺失"提示。
+
+    # ---------------- 固件 ----------------
+    def scan_bins(self):
+        self.bins = []
+        if FIRMWARE_DIR.exists():
+            for f in sorted(FIRMWARE_DIR.glob("*.bin")):
+                sig = read_bin_signature(f)
+                std = "stable" in f.name.lower()
+                full = "full" in f.name.lower()
+                info = ("稳定版(纯WiFi)" if std else "全能版(WiFi+蓝牙)" if full else "固件")
+                info += " · 官方签名 ✓" if sig == "81958711" else " · 未知格式(不校验)"
+                self.bins.append({"name": f.name, "path": str(f), "size": f"{f.stat().st_size / 1024:.0f} KB",
+                                  "info": info, "std": std or full})
+        self.bins.sort(key=lambda b: (not b["std"], b["name"]))
+
+    def import_bin_dialog(self, parent=None) -> bool:
+        from PySide6 import QtWidgets
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(parent, "导入固件 (.bin)", str(Path.home()),
+                                                        "固件文件 (*.bin);;所有文件 (*.*)")
+        if not path:
+            return False
+        f = Path(path)
+        if f.stat().st_size > 2 * 1024 * 1024:
+            self.log.emit("[错误] 固件文件超过 2MB, 不像 BW16 固件")
+            self.status.emit("err", "固件文件过大(>2MB) — 请确认是 BW16 的 .bin")
+            return False
+        dest = FIRMWARE_DIR / f.name
+        try:
+            shutil.copyfile(f, dest)
+        except Exception as e:
+            self.log.emit(f"[错误] 导入失败: {e}")
+            return False
+        self.log.emit(f"=== 已导入固件: {f.name} ===")
+        self.scan_bins()
+        # 让刚导入的固件立即成为选中项
+        for i, b in enumerate(self.bins):
+            if b["name"] == f.name:
+                self.sel_bin = i
+                break
+        return True
+
+    # ---------------- 引擎 ----------------
+    def check_engine(self) -> tuple[str, bool]:
+        # 自动化测试(wine/自测): 设置了 mock 引擎时跳过 Windows 引擎检查
+        if os.environ.get("BW16_MOCK_ENGINE"):
+            self.engine_state.emit("ok", True)
+            return "ok", True
+        missing = []
+        # 预热目录列举(刷新缓存; 对真机无感, 对 wine/网络盘可避免陈旧负缓存误报)
+        try:
+            for _ in FLASHER_DIR.rglob("*"):
+                break
+        except Exception:
+            pass
+        if not ENGINE_EXE.exists():
+            missing.append("upload_image_tool_windows.exe")
+        # 路径以 engine_manifest.txt 为准: amebasize/cygwin1 在 flasher 根,
+        # pad/pick 在 tools/windows/, image_tool 在 tools/windows/image_tool/
+        need = ["amebasize.exe", "cygwin1.dll", "upload_image_tool_windows.exe",
+                "tools/windows/pad.exe", "tools/windows/pick.exe",
+                "tools/windows/image_tool/imgtool_flashloader_amebad.bin",
+                "bsp/image/PMU_bins/NONE/km0_boot_all.bin",
+                "bsp/image/PMU_bins/NONE/km4_boot_all.bin",
+                "bsp/image/PMU_bins/NONE/km0_image2_all.bin"]
+        for rel in need:
+            if not (FLASHER_DIR / rel).exists():
+                missing.append(rel)
+        ok = not missing
+        self.engine_state.emit("ok" if ok else "err", ok)
+        if not ok:
+            self.log.emit("[错误] 烧录引擎文件缺失: " + ", ".join(missing))
+            self.status.emit("err", "烧录引擎不完整 — 请重新解压安装包后运行")
+        return ("ok" if ok else "err"), ok
+
+    # ---------------- 串口 ----------------
+    def refresh_ports(self, keep=True):
+        old = self.ports[self.sel_port].name if 0 <= self.sel_port < len(self.ports) else None
+        self.ports = enumerate_ports()
+        self.sel_port = -1
+        if keep and old:
+            for i, p in enumerate(self.ports):
+                if p.name == old:
+                    self.sel_port = i
+                    break
+        if self.sel_port < 0 and self.ports:
+            self.sel_port = 0
+        self.ports_changed.emit(self.ports, self.sel_port)
+        # 顺带刷新驱动状态
+        QtCore.QTimer.singleShot(0, self.check_driver)
+
+    # ---------------- 驱动 ----------------
+    def check_driver(self) -> int:
+        state = 0
+        for p in self.ports:
+            if p.ch340:
+                state = 3
+                break
+        if state == 0 and self.ports:
+            state = 1  # 有其它串口,驱动状态未知
+        self.driver_state.emit(state)
+        return state
+
+    def install_driver(self):
+        """运行 drivers/CH341SER.EXE(官方安装器, 用户在弹出的安装器里点"安装")。"""
+        from .paths import CH341_INSTALLER
+        self.log.emit("=== 安装 CH340 驱动 ===")
+        if not CH341_INSTALLER.exists():
+            self.log.emit("[错误] 找不到 drivers/CH341SER.EXE")
+            self.status.emit("err", "驱动安装包缺失 — 请重新解压安装包")
+            return
+        if sys.platform == "win32":
+            try:
+                os.startfile(str(CH341_INSTALLER))  # noqa: S606
+                self.log.emit("已打开官方驱动安装器 — 在弹出的窗口里点【安装】")
+                self.status.emit("info", "在弹出的驱动安装器里点【安装】, 装好后回来点【刷新】")
+            except Exception as e:
+                self.log.emit(f"[错误] 无法启动驱动安装器: {e}")
+                self.status.emit("err", "驱动安装器启动失败 — 请到 drivers 文件夹双击 CH341SER.EXE")
+        else:
+            self.log.emit("[提示] 当前系统非 Windows, 请手动安装 CH340 驱动")
+            self.status.emit("warn", "非 Windows 系统: 请手动安装 CH340 驱动")
+
+    # ---------------- 日志落盘 ----------------
+    def _open_logfile(self):
+        name = time.strftime("flash_%Y%m%d_%H%M%S.log")
+        try:
+            self._log_file = open(LOGS_DIR / name, "w", encoding="utf-8")
+            self._log_file.write(f"=== BW16 烧录助手 {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+        except Exception:
+            self._log_file = None
+        return name
+
+    def _emit_log(self, line: str):
+        self.log.emit(line)
+        if self._log_file:
+            try:
+                self._log_file.write(line + "\n")
+                self._log_file.flush()
+            except Exception:
+                pass
+
+    # ---------------- 烧录 ----------------
+    def flash(self, port: str, bin_index: int, auto: bool):
+        if self._busy:
+            return
+        if not port:
+            self.status.emit("warn", "还没有串口 — 插上设备(USB), 装好驱动后点【刷新】")
+            return
+        if not (0 <= bin_index < len(self.bins)):
+            self.status.emit("warn", "请先选择一个 .bin 固件")
+            return
+        self._busy = True
+        self.busy_changed.emit(True)
+        self.status.emit("info", "准备烧录…")
+        self._open_logfile()
+        QtCore.QThread().msleep(0)
+        t = QtCore.QThread()
+        w = _FlashWorker(self, port, bin_index, auto)
+        w.moveToThread(t)
+        t.started.connect(w.run)
+        w.done.connect(lambda *_: (t.quit(),))
+        t.finished.connect(t.deleteLater)
+        self._thread = t
+        self._worker = w
+        t.start()
+
+    def cancel(self):
+        """终止烧录(诚实终止, 不报成功)。"""
+        if self._proc is not None:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass
+
+    def set_busy(self, b: bool):
+        self._busy = b
+        self.busy_changed.emit(b)
+
+
+class _FlashWorker(QtCore.QObject):
+    done = QtCore.Signal()
+
+    def __init__(self, owner: Flasher, port: str, bin_index: int, auto: bool):
+        super().__init__()
+        self.owner = owner
+        self.port = port
+        self.bin_index = bin_index
+        self.auto = auto
+
+    def log(self, line: str):
+        self.owner._emit_log(line)
+
+    def status(self, kind: str, text: str):
+        self.owner.status.emit(kind, text)
+
+    def run(self):
+        try:
+            self._run()
+        except Exception as e:
+            self.log(f"[错误] 烧录过程异常: {e}")
+            self.status("err", "烧录未完成(可重试)")
+            self.owner.flash_done.emit("fail")
+        finally:
+            self.owner.set_busy(False)
+            if self.owner._log_file:
+                try:
+                    self.owner._log_file.close()
+                except Exception:
+                    pass
+                self.owner._log_file = None
+            self.done.emit()
+
+    def _run(self):
+        owner = self.owner
+        bin_path = Path(owner.bins[self.bin_index]["path"])
+        auto = self.auto
+        self.log("=== 开始烧录 ===")
+        self.log(f"固件: {bin_path.name} ({bin_path.stat().st_size / 1024:.0f} KB)")
+        self.log(f"目标串口: {self.port}  自动复位: {'开' if auto else '关'}")
+        self.status("info", "正在准备…" if not auto else "烧录中 — 正在尝试自动复位…")
+
+        # 1) 复制固件为引擎目标名
+        try:
+            FLASHER_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(bin_path, TARGET_BIN)
+        except Exception as e:
+            self.log(f"[错误] 固件复制失败: {e}")
+            self.status("err", "固件复制失败")
+            owner.flash_done.emit("fail")
+            return
+
+        # 2) 组命令行(与 v1.6 完全一致)
+        # BW16_MOCK_ENGINE 仅用于自动化测试(wine 自测), 真机用户不设此变量, 走真引擎
+        mock_env = os.environ.get("BW16_MOCK_ENGINE")
+        if mock_env and Path(mock_env).exists():
+            if sys.platform == "win32":
+                cmd = ["cmd", "/c", mock_env, str(ENGINE_WORKDIR), self.port, "Ai-Thinker_BW16",
+                       "Enable" if auto else "Disable", "Enable" if auto else "Disable", "115200"]
+            else:
+                cmd = [mock_env, str(ENGINE_WORKDIR), self.port, "Ai-Thinker_BW16",
+                       "Enable" if auto else "Disable", "Enable" if auto else "Disable", "115200"]
+            workdir = str(ENGINE_WORKDIR)
+        elif sys.platform == "win32":
+            workdir = str(ENGINE_WORKDIR)
+            cmd = [str(ENGINE_EXE), workdir, self.port, "Ai-Thinker_BW16",
+                   "Enable" if auto else "Disable", "Enable" if auto else "Disable", "115200"]
+        else:
+            workdir = str(ENGINE_WORKDIR)
+            mock = Path(os.environ.get("BW16_MOCK_ENGINE", "/tmp/bw16_mock_engine.sh"))
+            cmd = [str(mock), workdir, self.port, "Ai-Thinker_BW16",
+                   "Enable" if auto else "Disable", "Enable" if auto else "Disable", "115200"]
+            if not mock.exists():
+                self.log("[错误] 引擎不存在: " + str(mock))
+                self.status("err", "烧录引擎缺失")
+                owner.flash_done.emit("fail")
+                return
+
+        self.log("烧录器输出:")
+        self.status("info", "烧录中… 请勿拔线\n若提示等待下载模式: 按住[BURN]不放, 按一下[RST], 松开"
+                    if auto else
+                    "烧录中… 工具倒计时时按住[BURN]不放, 按一下[RST], 松开BURN")
+
+        # 3) 运行引擎, 实时读输出
+        out_lines: list[str] = []
+        try:
+            creation = 0
+            if sys.platform == "win32":
+                creation = subprocess.CREATE_NO_WINDOW
+            owner._proc = subprocess.Popen(
+                cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, creationflags=creation,
+                text=True, errors="replace", bufsize=1)
+            assert owner._proc.stdout is not None
+            for line in owner._proc.stdout:
+                line = line.rstrip()
+                if line:
+                    out_lines.append(line)
+                    self.log(line)
+            code = owner._proc.wait()
+            owner._proc = None
+        except Exception as e:
+            self.log(f"[错误] 烧录器启动失败: {e}(被杀毒拦截?)")
+            self.status("err", "烧录器启动失败(可尝试关闭杀毒后重试)")
+            owner.flash_done.emit("fail")
+            return
+
+        full = "\n".join(out_lines)
+        ok = OK_MARK in full
+        dl_err = DLMODE_MARK in full
+        no_auto = NOAUTO_MARK in full
+
+        # 4) 自动模式不被设备支持 → 自动改手动重试一次(与 v1.6 一致)
+        if not ok and no_auto and auto and getattr(owner, "_retried", False) is False:
+            owner._retried = True
+            self.log("[自动复位] 此设备不支持 → 已自动改为手动下载模式重试")
+            self.status("info", "此设备不支持自动复位 — 改手动模式\n按住[BURN]不放 → 按一下[RST] → 松开BURN")
+            owner._busy = True  # 保持忙
+            self._run_manual_retry()
+            return
+
+        self.log(f"退出码: {code}")
+        if ok:
+            self.log("=== 烧录成功! 请按一下板上的 RST 键重启设备 ===")
+            self.status("ok", "√ 烧录成功! 按板上 RST 重启即可\n之后升级走手机 OTA(192.168.1.1/ota), 无需数据线")
+            owner.flash_done.emit("ok")
+        elif dl_err:
+            self.log("=== 烧录未完成: 设备没有进入下载模式(设备不会损坏, 重试即可) ===")
+            self.status("err", "设备没进入下载模式 — 按引导重试\n①按住[BURN]不放 ②按一下[RST] ③松开BURN ④马上点[开始烧录]")
+            owner.flash_done.emit("dlmode")
+        else:
+            self.log("=== 烧录未成功 ===")
+            self.log("排查: 1)重新进入下载模式(按住BURN再按RST) 2)换USB口 3)装驱动 4)关占用串口的程序")
+            self.status("err", "× 烧录失败(可重试)\n最常见: 没进下载模式 — 按住[BURN]不放, 按一下[RST], 松开, 再点烧录")
+            owner.flash_done.emit("fail")
+
+    def _run_manual_retry(self):
+        """自动复位不支持时的手动模式重试(不再递归 auto)。"""
+        owner = self.owner
+        try:
+            mock_env = os.environ.get("BW16_MOCK_ENGINE")
+            if mock_env and Path(mock_env).exists():
+                if sys.platform == "win32":
+                    cmd = ["cmd", "/c", mock_env, str(ENGINE_WORKDIR), self.port, "Ai-Thinker_BW16",
+                           "Disable", "Disable", "115200"]
+                else:
+                    cmd = [mock_env, str(ENGINE_WORKDIR), self.port, "Ai-Thinker_BW16",
+                           "Disable", "Disable", "115200"]
+            elif sys.platform == "win32":
+                cmd = [str(ENGINE_EXE), str(ENGINE_WORKDIR), self.port, "Ai-Thinker_BW16",
+                       "Disable", "Disable", "115200"]
+            else:
+                cmd = [os.environ.get("BW16_MOCK_ENGINE", "/tmp/bw16_mock_engine.sh"),
+                       str(ENGINE_WORKDIR), self.port, "Ai-Thinker_BW16", "Disable", "Disable", "115200"]
+            out_lines: list[str] = []
+            owner._proc = subprocess.Popen(
+                cmd, cwd=str(ENGINE_WORKDIR), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, text=True, errors="replace", bufsize=1)
+            assert owner._proc.stdout is not None
+            for line in owner._proc.stdout:
+                line = line.rstrip()
+                if line:
+                    out_lines.append(line)
+                    self.log(line)
+            code = owner._proc.wait()
+            owner._proc = None
+        except Exception as e:
+            self.log(f"[错误] 重试失败: {e}")
+            owner.flash_done.emit("fail")
+            owner._retried = False
+            return
+        full = "\n".join(out_lines)
+        ok = OK_MARK in full
+        dl_err = DLMODE_MARK in full
+        owner._retried = False
+        if ok:
+            self.log("=== 烧录成功! 请按一下板上的 RST 键重启设备 ===")
+            self.status("ok", "√ 烧录成功! 按板上 RST 重启即可\n之后升级走手机 OTA(192.168.1.1/ota), 无需数据线")
+            owner.flash_done.emit("ok")
+        elif dl_err:
+            self.log("=== 烧录未完成: 设备没有进入下载模式(设备不会损坏, 重试即可) ===")
+            self.status("err", "设备没进入下载模式 — 按引导重试\n①按住[BURN]不放 ②按一下[RST] ③松开BURN ④马上点[开始烧录]")
+            owner.flash_done.emit("dlmode")
+        else:
+            self.log("=== 烧录未成功 ===")
+            self.status("err", "× 烧录失败(可重试)\n排查: 重新进下载模式 / 换USB口 / 装驱动 / 关占用串口的程序")
+            owner.flash_done.emit("fail")
+
+
+def diagnose_port(port: str, seconds: float = 2.0) -> list[str]:
+    """串口诊断: 打开端口读一小段输出(诚实汇报, 不猜)。返回日志行列表。"""
+    lines = [f"=== 诊断 {port} ==="]
+    if sys.platform != "win32" and not port.upper().startswith(("/DEV", "COM")):
+        lines.append("[提示] 非本机串口")
+        return lines
+    try:
+        import serial
+        with serial.Serial(port, 115200, timeout=0.3) as ser:
+            lines.append("端口可以打开 (115200)")
+            t0 = time.time()
+            data = b""
+            while time.time() - t0 < seconds:
+                chunk = ser.read(256)
+                if chunk:
+                    data += chunk
+            if data:
+                txt = data.decode("utf-8", "replace")
+                lines.append(f"收到 {len(data)} 字节输出:")
+                for ln in txt.splitlines()[:20]:
+                    if ln.strip():
+                        lines.append("  " + ln)
+            else:
+                lines.append("2 秒内没有输出(正常 — 设备静默时就是这样)")
+                lines.append("[提示] 判断串口好坏最直接的办法: 直接点[开始烧录]")
+    except PermissionError:
+        lines.append("[提示] 端口被占用 — 关掉其它串口监视器(如 Arduino 串口监视器)再试")
+    except serial.SerialException as e:
+        lines.append(f"[错误] 打不开端口: {e}")
+        lines.append("[提示] 1)装CH340驱动 2)换USB线/口 3)设备是否进下载模式")
+    except Exception as e:
+        lines.append(f"[错误] {e}")
+    return lines

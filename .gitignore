@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+config.json
+data/
+logs/
+.venv/
+runtime/
+selftest_shots/
+crash.log

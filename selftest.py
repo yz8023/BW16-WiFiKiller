@@ -1,0 +1,241 @@
+# -*- coding: utf-8 -*-
+"""离屏自测:构建所有页面 -> 逐页截图 -> 模拟烧录全流程(mock 引擎) -> 输出报告。
+用法: QT_QPA_PLATFORM=offscreen python app.py --selftest
+"""
+from __future__ import annotations
+
+import os
+import sys
+import traceback
+from pathlib import Path
+
+try:
+    from bw16.paths import LOGS_DIR as _LOGS_DIR
+    _DEFAULT_OUT = _LOGS_DIR / "selftest_shots"
+except Exception:
+    _DEFAULT_OUT = Path("/tmp/bw16_selftest")
+OUT = Path(os.environ.get("SELFTEST_OUT") or _DEFAULT_OUT)
+
+OK, FAIL = [], []
+
+
+def _p(msg: str):
+    """pythonw(无控制台)下 stdout/stderr 是 None, print 会炸 — 全部兜住。"""
+    try:
+        print(msg)
+    except Exception:
+        pass
+
+
+def check(name: str, cond: bool, extra: str = ""):
+    (OK if cond else FAIL).append(f"{name}{' — ' + extra if extra else ''}")
+    _p(("PASS " if cond else "FAIL ") + name + (f" ({extra})" if extra else ""))
+
+
+def run_selftest(app, ctx) -> int:
+    import time as _t
+
+    # 护栏: 自测全程禁止真引擎启动(mock 一开始就绪, flash 分支必然走 mock)
+    OUT.mkdir(parents=True, exist_ok=True)
+    _guard = OUT / ("mock_guard.cmd" if os.name == "nt" else "mock_guard.sh")
+    if os.name == "nt":
+        _guard.write_bytes(b"@echo off\r\necho All images are sent successfully\r\n")
+    else:
+        _guard.write_text("#!/bin/bash\necho 'All images are sent successfully'\n", encoding="utf-8")
+        os.chmod(_guard, 0o755)
+    os.environ["BW16_MOCK_ENGINE"] = str(_guard)
+
+    from PySide6 import QtCore, QtWidgets
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    island = ctx.island
+    flasher = ctx.flasher
+
+    # 让岛展开: expand_mode=always, 等弹簧收束
+    island.set_expand_mode("always")
+    for _ in range(40):
+        app.processEvents()
+        _t.sleep(0.02)
+
+    check("island 可见", island.isVisible())
+    check("页面数量=5", island.stack.count() == 5, f"count={island.stack.count()}")
+
+    # 逐页截图
+    shots = []
+    for i in range(island.stack.count()):
+        w = island.stack.widget(i)
+        key = w.key
+        island.show_page(key)
+        for _ in range(30):
+            app.processEvents()
+            _t.sleep(0.02)
+        pm = island.grab()
+        path = OUT / f"page_{i}_{key}.png"
+        pm.save(str(path))
+        shots.append(str(path))
+        check(f"页面[{key}] 可渲染", not pm.isNull(), str(pm.width()) + "x" + str(pm.height()))
+
+    # 主页控件状态(读取真实配置路径, 保证"默认关"判定与历史运行无关)
+    import json as _json
+    from wisland.core.config import CONFIG_PATH as _CONFIG_PATH
+    cfg_default = True
+    if _CONFIG_PATH.exists():
+        _d = _json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
+        cfg_default = _d.get("bw16", {}).get("auto_flash", False) is False
+    from bw16.pages.home import HomePage
+    home = next(w for i in range(island.stack.count())
+                if isinstance((w := island.stack.widget(i)), HomePage))
+    import json as _json
+    _cfgval = _json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))["bw16"]["auto_flash"]
+    check("自动烧录默认关", home.auto.on is False and cfg_default is True,
+          f"on={home.auto.on} cfg={_cfgval}")
+    check("固件双镜像", len(ctx.flasher.bins) == 2, str([b['name'] for b in ctx.flasher.bins]))
+    check("状态条初始 info", home.status.kind == "info", home.status.text[:30])
+
+    # 主题切换
+    from wisland.ui.theme import theme
+    for mode in ("dark", "light", "rouge", "sky"):
+        theme.set_mode(mode)
+        for _ in range(20):
+            app.processEvents()
+            _t.sleep(0.02)
+        pm = island.grab()
+        pm.save(str(OUT / f"theme_{mode}.png"))
+    theme.set_mode("dark")
+    check("主题切换无异常", True)
+
+    # 模拟烧录(mock 引擎): 输出成功标记(.cmd=win/wine, .sh=linux)
+    is_win = os.name == "nt"
+    if is_win:
+        mock = OUT / "mock_engine.cmd"
+        mock.write_bytes(b"@echo off\r\necho connecting...\r\necho up baudrate...\r\necho Flash boot...\r\necho All images are sent successfully\r\n")
+    else:
+        mock = OUT / "mock_engine.sh"
+        mock.write_text("#!/bin/bash\necho 'connecting...'\necho 'up baudrate...'\necho 'Flash boot...'\necho 'All images are sent successfully'\n", encoding="utf-8")
+        os.chmod(mock, 0o755)
+    os.environ["BW16_MOCK_ENGINE"] = str(mock)
+
+    results = {}
+    ctx.flasher.flash_done.connect(lambda r: results.__setitem__("last", r))
+    logs = []
+    ctx.flasher.log.connect(lambda ln: logs.append(ln))
+
+    ctx.flasher.refresh_ports(keep=False)
+    if not ctx.flasher.ports:
+        # Linux 沙箱至少有 /dev/ttyS0; 若真没有, 造一个假的端口对象走流程
+        from bw16.flasher import PortInfo
+        ctx.flasher.ports = [PortInfo("/dev/ttyS0", "mock", False)]
+        ctx.flasher.sel_port = 0
+        ctx.flasher.ports_changed.emit(ctx.flasher.ports, 0)
+
+    ctx.flasher.flash(ctx.flasher.ports[ctx.flasher.sel_port].name, ctx.flasher.sel_bin, False)
+    t0 = _t.time()
+    while _t.time() - t0 < 20 and not results:
+        app.processEvents()
+        _t.sleep(0.05)
+    check("mock 烧录成功判定", results.get("last") == "ok", f"result={results.get('last')}")
+    check("日志记录了引擎输出", any("All images are sent successfully" in ln for ln in logs))
+
+    # dlmode 判定
+    if is_win:
+        mock2 = OUT / "mock_engine2.cmd"
+        mock2.write_bytes(b"@echo off\r\necho Enter Uart Download Mode...\r\necho FAIL\r\n")
+    else:
+        mock2 = OUT / "mock_engine2.sh"
+        mock2.write_text("#!/bin/bash\necho 'Enter Uart Download Mode...'\necho 'FAIL'\n", encoding="utf-8")
+        os.chmod(mock2, 0o755)
+    os.environ["BW16_MOCK_ENGINE"] = str(mock2)
+    results.clear()
+    ctx.flasher.flash(ctx.flasher.ports[ctx.flasher.sel_port].name, ctx.flasher.sel_bin, False)
+    t0 = _t.time()
+    while _t.time() - t0 < 20 and not results:
+        app.processEvents()
+        _t.sleep(0.05)
+    check("mock 烧录 dlmode 判定", results.get("last") == "dlmode", f"result={results.get('last')}")
+
+    # busy 状态复位
+    for _ in range(10):
+        app.processEvents()
+        _t.sleep(0.05)
+    check("busy 复位", flasher._busy is False, f"busy={flasher._busy}")
+
+    # 交互: 分段切换固件 -> 卡片更新
+    home.seg.set_index(1, emit=True)
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("切全能版后卡片更新", "full" in home.fw_name.text().lower(), home.fw_name.text())
+    home.seg.set_index(0, emit=True)
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("切回稳定版", "stable" in home.fw_name.text().lower(), home.fw_name.text())
+
+    # 交互: 自动烧录开关 -> 配置持久化(再切回关)
+    def _click(w):
+        from PySide6 import QtGui as _Q
+        ev = _Q.QMouseEvent(QtCore.QEvent.Type.MouseButtonRelease, QtCore.QPointF(5, 5),
+                            QtCore.QPointF(5, 5), QtCore.Qt.MouseButton.LeftButton,
+                            QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier)
+        w.mouseReleaseEvent(ev)
+
+    _click(home.auto)
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("自动开关可切换", home.auto.on is True)
+    check("自动开关写入配置", __import__("wisland.core.config", fromlist=["cfg"]).cfg.get("bw16.auto_flash") is True)
+    _click(home.auto)
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.02)
+    check("自动开关恢复默认关", home.auto.on is False)
+
+
+    # 烧录中按钮禁用: 慢速 mock 引擎
+    if is_win:
+        mock3 = OUT / "mock_engine3.cmd"
+        mock3.write_bytes(b"@echo off\r\nping -n 3 127.0.0.1 >nul\r\necho All images are sent successfully\r\n")
+    else:
+        mock3 = OUT / "mock_engine3.sh"
+        mock3.write_text("#!/bin/bash\nsleep 2\necho 'All images are sent successfully'\n", encoding="utf-8")
+        os.chmod(mock3, 0o755)
+    os.environ["BW16_MOCK_ENGINE"] = str(mock3)
+    results.clear()
+    ctx.flasher.flash(ctx.flasher.ports[ctx.flasher.sel_port].name, ctx.flasher.sel_bin, False)
+    for _ in range(10):
+        app.processEvents()
+        _t.sleep(0.05)
+    check("烧录中 CTA 禁用", home.cta.disabled is True, f"disabled={home.cta.disabled}")
+    t0 = _t.time()
+    while _t.time() - t0 < 20 and not results:
+        app.processEvents()
+        _t.sleep(0.05)
+    check("慢速 mock 成功", results.get("last") == "ok", f"result={results.get('last')}")
+    for _ in range(5):
+        app.processEvents()
+        _t.sleep(0.05)
+    check("完成后 CTA 恢复", home.cta.disabled is False, f"disabled={home.cta.disabled}")
+
+    # 截图收尾(烧录完成后的主页)
+    island.show_page("home")
+    for _ in range(20):
+        app.processEvents()
+        _t.sleep(0.02)
+    island.grab().save(str(OUT / "final_home.png"))
+
+    _p("\n===== SELFTEST SUMMARY =====")
+    _p(f"PASS: {len(OK)}  FAIL: {len(FAIL)}")
+    for f in FAIL:
+        _p("  FAILED: " + f)
+    _p("screenshots: " + str(OUT))
+    # 结果落盘(windowed exe 下 stdout 不可见, 外部验证读这个文件)
+    try:
+        from bw16.paths import LOGS_DIR
+        LOGS_DIR.mkdir(exist_ok=True)
+        (LOGS_DIR / "selftest_result.txt").write_text(
+            "PASS: %d  FAIL: %d\n" % (len(OK), len(FAIL))
+            + "\n".join("FAILED: " + f for f in FAIL) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    return 0 if not FAIL else 2
