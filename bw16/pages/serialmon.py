@@ -290,6 +290,8 @@ class SerialPage(Page):
         if result == "ok":
             self.hub.note("=== 烧录成功 — 自动监听启动输出 ===")
             self.hub.note("看到「BW16-WiFiKiller vX.X」开机横幅 = 新固件已正常运行")
+            self.hub.note("⚠ 若反复只出现 #calibration_ok 而没有横幅 = 固件在早期反复重启,")
+            self.hub.note("  这是软件问题不会损坏设备 — 按图解重进下载模式刷【稳定版】即可")
         else:
             self.hub.note("=== 烧录未完成 — 自动监听设备串口 ===")
             self.hub.note("设备若用旧固件正常开机, 这里会看到它的启动输出;")

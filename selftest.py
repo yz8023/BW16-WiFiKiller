@@ -91,7 +91,7 @@ def run_selftest(app, ctx) -> int:
     _cfgval = _json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))["bw16"]["auto_flash"]
     check("自动烧录默认关", home.auto.on is False and cfg_default is True,
           f"on={home.auto.on} cfg={_cfgval}")
-    check("固件双镜像", len(ctx.flasher.bins) == 2, str([b['name'] for b in ctx.flasher.bins]))
+    check("固件包就位(v1.6.1双+恢复v1.4)", len(ctx.flasher.bins) == 3, str([b["name"] for b in ctx.flasher.bins]))
     check("状态条初始 info", home.status.kind == "info", home.status.text[:30])
 
     # 主题切换
