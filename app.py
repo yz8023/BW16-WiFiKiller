@@ -155,6 +155,37 @@ def set_auto_start(on: bool):
         traceback.print_exc()
 
 
+class _ModalGuard(QtCore.QObject):
+    """[v1.9.2] 隐形模态护栏。
+
+    本程序主窗口是无边框+不激活(NOACTIVATE)的置顶岛; 任何 QMessageBox(应用模态)
+    作为独立原生窗口弹出时可能被压在其它窗口后且抢不到焦点 —— 用户看不见它,
+    但它会吃掉全部鼠标点击 = "面板点了没反应" (v1.9.1 用户事故, 根因)。
+    护栏: 任何 QMessageBox 显示时 → 置顶+屏幕居中+尝试激活; Esc 直接关闭。
+    """
+    def eventFilter(self, obj, ev):
+        try:
+            if isinstance(obj, QtWidgets.QMessageBox):
+                t = ev.type()
+                if t == QtCore.QEvent.Type.Show:
+                    obj.setWindowFlags(obj.windowFlags() | QtCore.Qt.WindowType.WindowStaysOnTopHint)
+                    scr = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+                    obj.move(scr.center() - QtCore.QPoint(obj.width() // 2, obj.height() // 2))
+                    obj.show(); obj.raise_(); obj.activateWindow()
+                elif t == QtCore.QEvent.Type.KeyPress and ev.key() == QtCore.Qt.Key.Key_Escape:
+                    obj.close()
+                    return True
+        except Exception:
+            pass
+        return False
+
+
+def _install_modal_guard(app):
+    g = _ModalGuard()
+    app.installEventFilter(g)
+    globals()["_MODAL_GUARD"] = g
+
+
 def main() -> int:
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
     if "--selftest" in sys.argv:
@@ -231,9 +262,13 @@ def main() -> int:
     ctx.show_page = show_page
 
     # ---- 灵动岛 ----
+    # [v1.9.2] 每次启动固定回到主页, 不再带着上一轮的 远程页(192.168.1.1) 开局
+    cfg.set("island.last_tab", "home", save=False)
+
     island = Island(pages)
     ctx.island = island
     island.setWindowTitle(APP_NAME)
+    _install_modal_guard(app)   # [v1.9.2] 全局护栏: 兜底防"隐形模态弹窗锁死面板"
 
     # flasher 信号 -> 日志页
     flasher.log.connect(log_page.append_line)

@@ -189,6 +189,31 @@ class RemotePage(Page):
         self._jobs.append((t, w))
         return w
 
+    def _armed(self, key: str, btn, text: str) -> bool:
+        """[v1.9.2] 两步确认: 第一次调用=False 并把按钮文字改成确认文案(6秒后自动还原);
+        6 秒内再点=True 执行。全程无模态弹窗。"""
+        if getattr(self, "_arm_key", None) == key:
+            self._arm_timer.stop()
+            self._arm_key = None
+            btn.setText(self._arm_orig)
+            return True
+        self._arm_key = key
+        self._arm_orig = btn.text()
+        btn.setText(text)
+        if not hasattr(self, "_arm_timer"):
+            self._arm_timer = QtCore.QTimer(self, singleShot=True)
+            self._arm_timer.timeout.connect(self._disarm)
+        self._arm_timer.start(6000)
+        return False
+
+    def _disarm(self):
+        key = getattr(self, "_arm_key", None)
+        self._arm_key = None
+        if key == "push":
+            self.btn_push.setText("推送写入(OTA)")
+        elif key == "apply":
+            self.btn_apply.setText("切换到新固件并重启")
+
     def _cleanup(self, kind):
         self._jobs = [(t, w) for (t, w) in self._jobs if w.kind != kind or t.isFinished()]
 
@@ -225,17 +250,16 @@ class RemotePage(Page):
         from pathlib import Path
         data = Path(self._bin_paths[b]["path"]).read_bytes()
         if len(data) > AB_MAX_IMG:
-            QtWidgets.QMessageBox.warning(self, "远程推送",
-                "这个镜像超过 OTA 上限(1,007,616 字节):\n" + self._bin_paths[b]["name"] +
-                "\n\n全能版请用 USB 烧录(主页【开始烧录】)。")
+            # [v1.9.2] 超限提示改为行内显示(不再弹模态框: 岛是无边框不激活窗口,
+            # 模态弹窗会被压到看不见 → 应用被隐形框锁死、全部点击无效 = v1.9.1 用户事故)
+            self.log("[远程] × " + self._bin_paths[b]["name"] + " 超过 OTA 上限(1,007,616 字节)")
+            self.st.setText("× 全能版镜像超过 OTA 上限 — 请到主页用 USB 烧录(【开始烧录】), 远程推送只能推稳定版。")
             return
-        r = QtWidgets.QMessageBox.question(
-            self, "远程推送",
-            f"把 {self._bin_paths[b]['name']} 推送到设备另一个槽?\n\n"
-            "写入约需 1~3 分钟, 期间别让设备断电; 当前系统不受影响。",
-            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No)
-        if r != QtWidgets.QMessageBox.StandardButton.Yes:
+        # [v1.9.2] 两步确认代替模态弹窗: 第一次点=预告, 6秒内再点=执行
+        if not self._armed("push", self.btn_push, "再点一次确认推送"):
+            self.st.setText(f"将把 {self._bin_paths[b]['name']} 推送到设备另一个槽(写入约1~3分钟, 期间别断电; 当前系统不受影响) — 再点一次【推送写入(OTA)】确认。")
             return
+        self.st.setText("推送中…")
         url = self._base() + f"/ota/upload?size={len(data)}"
         self.btn_push.setEnabled(False)
         self.log(f"[远程] 推送 {self._bin_paths[b]['name']} ({len(data) // 1024} KB) …")
@@ -245,11 +269,9 @@ class RemotePage(Page):
         w.done.connect(lambda *_: self.btn_push.setEnabled(True))
 
     def apply(self):
-        r = QtWidgets.QMessageBox.question(
-            self, "切换固件",
-            "确认重启到刚写入的新固件?\n\n设备会重启; 如果新固件有问题, 可在其网页 /ota 页回滚到旧版。",
-            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No)
-        if r != QtWidgets.QMessageBox.StandardButton.Yes:
+        # [v1.9.2] 两步确认(无模态框)
+        if not self._armed("apply", self.btn_apply, "再点一次确认切换"):
+            self.st.setText("将重启到刚写入的新固件(有问题可在其网页 /ota 页回滚) — 再点一次【切换到新固件并重启】确认。")
             return
         self._start("apply", lambda: _http(self._base() + "/ota/apply", method="POST",
                                            headers=self._headers(), timeout=15))
@@ -258,12 +280,11 @@ class RemotePage(Page):
         ssid = self.ed_ssid.text().strip()
         ap = self.ed_ap.text()
         if not ssid or len(ssid.encode("utf-8")) > 32:
-            QtWidgets.QMessageBox.warning(self, "热点设置",
-                "热点名不能为空且最多 32 字节(UTF-8 下约 10 个汉字)。\n"
-                "你输入的名字占 " + str(len(ssid.encode('utf-8'))) + " 字节。")
+            self.st.setText("× 热点名不能为空且最多 32 字节(UTF-8 下约 10 个汉字) — 你输入的名字占 "
+                            + str(len(ssid.encode('utf-8'))) + " 字节。")
             return
         if len(ap) < 8:
-            QtWidgets.QMessageBox.warning(self, "热点设置", "热点密码至少 8 位(WPA2 要求)。")
+            self.st.setText("× 热点密码至少 8 位(WPA2 要求)。")
             return
         from urllib.parse import quote
         url = (self._base() + "/api/apconfig?ssid=" + quote(ssid) +
@@ -273,7 +294,7 @@ class RemotePage(Page):
     def save_pass(self):
         np = self.ed_newpass.text()
         if len(np) < 4:
-            QtWidgets.QMessageBox.warning(self, "管理密码", "新管理密码至少 4 位。")
+            self.st.setText("× 新管理密码至少 4 位。")
             return
         from urllib.parse import quote
         url = self._base() + "/api/pass?new=" + quote(np)

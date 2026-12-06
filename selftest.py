@@ -421,6 +421,23 @@ def run_selftest(app, ctx) -> int:
         pass
     _cfg_left = (Path(__file__).resolve().parent / "config.json").exists()
     check("配置卫生(自测未留下 config.json)", not _cfg_left, f"exists={_cfg_left}")
+    # [v1.9.2] 远程页禁止模态弹窗(源码级检查: 岛是无边框不激活窗口, 模态框会被压没 → 锁死全部点击)
+    _rsrc = (Path(__file__).resolve().parent / "bw16" / "pages" / "remote.py").read_text(encoding="utf-8")
+    check("远程页无模态弹窗(QMessageBox=0)", "QMessageBox" not in _rsrc, f"count={_rsrc.count('QMessageBox')}")
+    # [v1.9.2] 双击固件版名 → 功能弹窗(非模态, 独立窗口)
+    try:
+        home._show_feature_popup(0)
+        for _ in range(8):
+            app.processEvents()
+        _pop = getattr(home, "_feat_popup", None)
+        _vis = _pop is not None and _pop.isVisible()
+        _ok = _vis and not _pop.isModal()
+        if _pop is not None:
+            _pop.close()
+        check("固件功能弹窗(双击稳定/全能)", _ok, f"visible={_vis} modal={_pop.isModal() if _pop else '-'}")
+    except Exception as e:
+        check("固件功能弹窗(双击稳定/全能)", False, repr(e))
+    check("远程页两步确认机制", any(hasattr(pg, "_armed") for pg in ctx.island.pages), "-")
 
     _p("\n===== SELFTEST SUMMARY =====")
     _p(f"PASS: {len(OK)}  FAIL: {len(FAIL)}")

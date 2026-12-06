@@ -21,6 +21,105 @@ from .logs import LogView
 
 Qt = QtCore.Qt
 
+class _FeaturePopup(QtWidgets.QWidget):
+    """[v1.9.2] 双击 稳定版/全能版 → 完整功能列表 + 优缺点(非模态弹窗, 不会锁面板)。"""
+
+    DATA = {
+        0: ("稳定版 (纯WiFi · 日常推荐)", [
+            "WiFi 扫描: 双频 2.4/5GHz, SSID/信道/信号/加密/WPA3 识别, CSV 导出",
+            "解除认证攻击: 单目标 / 多目标循环 / 全广播, 强度三档, 帧计数与检测",
+            "信标洪水 + 自定义 SSID 伪 AP / 连接·信道干扰 / 广播黑洞 / AP 洪水",
+            "密码钓鱼 AP: 弹认证页收密码, 自动用真实 STA 验证密码有效性",
+            "握手捕获 + 快速抓包, hashcat -m 22000 导出; PMKID 快速捕获",
+            "在线客户端探测(选中 AP 的已连设备列表)",
+            "Web 后台 192.168.1.1: 手机直连热点控制以上全部",
+            "OTA 双槽升级(失败/断电不砖, 可回滚) + 串口控制台(keymap/webui/ap/admin/swap/autowifi/info/reboot)",
+            "开机自动开热点 · 按键映射断电保存 · 上下交换自救",
+        ], [
+            "内存充裕, 长时间运行最稳、发热最低",
+            "860KB —— 可 OTA 远程推送升级, 不用拆线不用插电脑",
+            "双频扫描与全部 WiFi 攻击功能齐全",
+        ], [
+            "没有蓝牙(BLE)相关功能",
+        ]),
+        1: ("全能版 (= 稳定版全部功能 + 蓝牙 BLE)", [
+            "稳定版的全部功能(见稳定版列表)",
+            "BLE 设备扫描",
+            "BLE 信标洪水 / 弹窗轰炸: 仿 Apple · 小米 · 华为 · 三星 · Windows 设备",
+        ], [
+            "功能最全, 多蓝牙整蛊/测试能力",
+        ], [
+            "1,016KB 超 OTA 槽上限(984KB) —— 只能 USB 升级, 每次都要插电脑",
+            "WiFi+蓝牙同时开内存紧张, 高负载复杂操作更易重启、发热略高",
+            "远程页推送会直接拒绝(只能推稳定版) —— 想远程升级请选稳定版",
+        ]),
+    }
+
+    def __init__(self, idx: int):
+        super().__init__(None)
+        title, feats, pros, cons = self.DATA[0 if idx == 0 else 1]
+        self.setWindowTitle("BW16-WiFiKiller " + title)
+        self.setWindowFlags(QtCore.Qt.WindowType.Tool | QtCore.Qt.WindowType.FramelessWindowHint
+                            | QtCore.Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setFixedSize(560, 560)
+        self.setStyleSheet("background:#0b1220;color:#e7eefb;")
+        v = QtWidgets.QVBoxLayout(self)
+        v.setContentsMargins(18, 14, 18, 14)
+        v.setSpacing(8)
+        head = QtWidgets.QHBoxLayout()
+        t = QtWidgets.QLabel("BW16-WiFiKiller " + title)
+        t.setStyleSheet("font-size:15px;font-weight:700;color:#e7eefb;")
+        head.addWidget(t, 1)
+        x = QtWidgets.QPushButton("✕")
+        x.setFixedSize(26, 26)
+        x.setStyleSheet("border:0;background:#334155;color:#fff;border-radius:6px;")
+        x.clicked.connect(self.close)
+        head.addWidget(x)
+        v.addLayout(head)
+        body = QtWidgets.QScrollArea()
+        body.setWidgetResizable(True)
+        body.setStyleSheet("border:0;background:transparent;")
+        inner = QtWidgets.QWidget()
+        iv = QtWidgets.QVBoxLayout(inner)
+        iv.setContentsMargins(0, 0, 4, 0)
+        iv.setSpacing(6)
+
+        def _sec(txt, color="#22c55e"):
+            lb = QtWidgets.QLabel(txt)
+            lb.setStyleSheet(f"font-size:13px;font-weight:700;color:{color};")
+            lb.setWordWrap(True)
+            iv.addWidget(lb)
+
+        def _item(txt, bullet="· ", color="#c9d6ee"):
+            lb = QtWidgets.QLabel(bullet + txt)
+            lb.setStyleSheet(f"font-size:12px;color:{color};")
+            lb.setWordWrap(True)
+            iv.addWidget(lb)
+
+        _sec("■ 全部功能", "#3b82f6")
+        for f in feats:
+            _item(f)
+        _sec("▲ 优点", "#22c55e")
+        for f in pros:
+            _item(f, "+ ")
+        _sec("▼ 缺点", "#ef4444")
+        for f in cons:
+            _item(f, "− ", "#f4b8b8")
+        iv.addStretch(1)
+        body.setWidget(inner)
+        v.addWidget(body, 1)
+        hint = QtWidgets.QLabel("双击主页的 稳定版/全能版 切换查看 · Esc 或 ✕ 关闭")
+        hint.setStyleSheet("font-size:10.5px;color:#8fa0bd;")
+        v.addWidget(hint)
+        scr = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        self.move(scr.center() - QtCore.QPoint(self.width() // 2, self.height() // 2))
+
+    def keyPressEvent(self, e):
+        if e.key() == QtCore.Qt.Key.Key_Escape:
+            self.close()
+
+
 # 选版介绍(显示在固件卡片, 随 稳定版/全能版 切换)
 VERSION_INTRO = (
     "稳定版 = 纯 WiFi, 内存充裕最稳定: 解除认证 · 信标洪水/自定义SSID · 密码钓鱼AP · 信道干扰 · "
@@ -348,6 +447,9 @@ class HomePage(Page):
         self.seg = Segmented(["稳定版", "全能版"], height=26)
         self.seg.setMaximumWidth(150)
         head.addWidget(self.seg)
+        # [v1.9.2] 双击 稳定版/全能版 → 完整功能列表 + 优缺点(用户要求)
+        self.seg.installEventFilter(self)
+        self._feat_popup = None
         imp = IconButton("\uE8C8", 26, 13, "导入 .bin 固件")   # COPY 图标当导入
         head.addWidget(imp)
         lay.addLayout(head)
@@ -356,7 +458,7 @@ class HomePage(Page):
         self.fw_name = Label("", 12.5, W.DemiBold)
         self.fw_info = Label("", 11, level=2)
         self.fw_info.set_color(theme.text2())
-        self.fw_hint = Label("点击卡片展开: 两版功能对比 + Web后台样式预览 ▾", 10.5, level=2)
+        self.fw_hint = Label("双击上方 稳定版/全能版 查看完整功能列表与优缺点 · 点击本卡片展开对比+后台预览 ▾", 10.5, level=2)
         self.fw_hint.set_color(theme.text3())
         fwlay = vbox(self.fw_name, self.fw_info, self.fw_hint, spacing=3)
         fwlay.setContentsMargins(12, 8, 12, 8)
@@ -508,6 +610,25 @@ class HomePage(Page):
     def _seg_changed(self, i):
         cfg.set("bw16.firmware", "stable" if i == 0 else "full")
         self._apply_bins()
+
+    def eventFilter(self, obj, ev):
+        # [v1.9.2] 分段选择器的双击 → 功能列表弹窗(非模态)
+        if obj is self.seg and ev.type() == QtCore.QEvent.Type.MouseButtonDblClick:
+            self._show_feature_popup(self.seg.index)
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _show_feature_popup(self, idx: int):
+        try:
+            if self._feat_popup is not None:
+                self._feat_popup.close()
+                self._feat_popup = None
+            self._feat_popup = _FeaturePopup(idx)
+            self._feat_popup.show()
+            self._feat_popup.raise_()
+            self._feat_popup.activateWindow()
+        except Exception:
+            self._feat_popup = None
 
     def _toggle_features(self):
         vis = not self._fw_sa.isVisible()
