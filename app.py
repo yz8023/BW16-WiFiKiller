@@ -22,7 +22,7 @@ from wisland.ui.theme import THEME_NAMES, theme
 from wisland.ui.widgets import IconButton
 
 from bw16.flasher import Flasher
-from bw16.pages import PAGES, AboutPage, DriversPage, GuidePage, HomePage, LogsPage, SerialPage
+from bw16.pages import PAGES, AboutPage, DriversPage, GuidePage, HomePage, LogsPage, RemotePage, SerialPage
 from bw16.pages.serialmon import SerialHub
 from bw16.paths import APP_NAME, APP_VER
 
@@ -202,11 +202,15 @@ def main() -> int:
         pg = cls(ctx)
         pages.append(pg)
     home = next(p for p in pages if isinstance(p, HomePage))
+    remote_page = next((p for p in pages if isinstance(p, RemotePage)), None)
     log_page = next(p for p in pages if isinstance(p, LogsPage))
     serial_page = next(p for p in pages if isinstance(p, SerialPage))
     about = next(p for p in pages if isinstance(p, AboutPage))
     ctx.log_page = log_page
     ctx.serial_page = serial_page
+    if remote_page is not None:
+        from wisland.core.config import cfg as _cfg
+        remote_page.ed_pass.setText(str(_cfg.get('bw16.admin_pass', 'Forinxy0') or 'Forinxy0'))
 
     def show_page(key: str):
         if ctx.island is not None:

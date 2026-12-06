@@ -60,7 +60,7 @@ def run_selftest(app, ctx) -> int:
         _t.sleep(0.02)
 
     check("island 可见", island.isVisible())
-    check("页面数量=6", island.stack.count() == 6, f"count={island.stack.count()}")
+    check("页面数量=7", island.stack.count() == 7, f"count={island.stack.count()}")
 
     # 逐页截图
     shots = []
@@ -308,6 +308,24 @@ def run_selftest(app, ctx) -> int:
     for _ in range(6):
         app.processEvents()
         _t.sleep(0.02)
+
+    # v1.8.8: 远程页(OTA推送/热点配置) + 固件 v1.5 + OTA尺寸守卫
+    remote = next((island.stack.widget(i) for i in range(island.stack.count())
+                   if getattr(island.stack.widget(i), "key", "") == "remote"), None)
+    check("远程页已注册", remote is not None)
+    if remote is not None:
+        check("管理密码默认Forinxy0", remote.ed_pass.text() == "Forinxy0", remote.ed_pass.text())
+        check("固件下拉含v1.5双镜像", remote.cb_bin.count() >= 2
+              and "v1.5" in remote.cb_bin.currentText(), remote.cb_bin.currentText())
+        from bw16.pages.remote import AB_MAX_IMG
+        from pathlib import Path as _P2
+        _oversized = [b for b in remote._bin_paths
+                      if _P2(b["path"]).stat().st_size > AB_MAX_IMG]
+        check("OTA上限守卫(全能版超限)", len(_oversized) == 1 and "full" in _oversized[0]["name"],
+              str([b['name'] for b in _oversized]))
+        remote.log("[远程] selftest 测试行")
+        check("远程页日志可写", "selftest" in remote.view.toPlainText())
+    island.show_page("home")
 
     import bw16.pages.guide as _gmod
     _gsrc = open(_gmod.__file__, encoding="utf-8").read()
