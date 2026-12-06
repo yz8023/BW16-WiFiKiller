@@ -1,4 +1,4 @@
-/* 安装环境.exe — BW16 烧录助手【环境包】一键固化程序。
+/* InstallEnv.exe — BW16 烧录助手【环境包】一键固化程序。
  *
  * 作用: 把本程序旁边的 runtime\(Python + 界面库)完整复制到
  *       %LOCALAPPDATA%\BW16Env, 并写入注册表 HKCU\Software\BW16Flasher\EnvDir,
@@ -46,7 +46,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR pCmdLine, int nShow)
     PathRemoveFileSpecW(src);                       /* 环境包解压目录 */
     PathAppendW(src, L"runtime");
     if (!PathFileExistsW(src)) {
-        boxlog(L"找不到 runtime 文件夹 — 请不要单独移动 安装环境.exe,\n"
+        boxlog(L"找不到 runtime 文件夹 — 请不要单独移动 InstallEnv.exe,\n"
                L"保持它和 runtime 文件夹在一起(完整解压环境包)。", MB_ICONERROR);
         return 1;
     }

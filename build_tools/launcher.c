@@ -1,7 +1,7 @@
 /* BW16Flasher.exe — 烧录助手启动器(v1.8.4 双包模式)。
  *
  * Python 环境解析顺序(自动检测, 不再强制 runtime/ 随包):
- *   1. 注册表 HKCU\Software\BW16Flasher\EnvDir   — 环境包【安装环境.exe】固化时写入
+ *   1. 注册表 HKCU\Software\BW16Flasher\EnvDir   — 环境包【InstallEnv.exe】固化时写入
  *   2. %LOCALAPPDATA%\BW16Env\pythonw.exe        — 固化默认位置
  *   3. runtime\pythonw.exe(程序旁边)             — 旧版完整包布局(向后兼容)
  * 找到环境后先做健康检查(import PySide6, serial), 不完整则提示重跑环境包。
@@ -163,14 +163,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR pCmdLine, int nShow)
                  L"本工具由两个包组成:\n"
                  L"  · 环境包(Python 环境, 只需安装一次)\n"
                  L"  · 烧录助手包(本程序, 更新只需换它)\n\n"
-                 L"请下载并解压【环境包】, 双击里面的 安装环境.exe 完成一键固化,\n"
+                 L"请下载并解压【环境包】, 双击里面的 InstallEnv.exe 完成一键固化,\n"
                  L"然后重新打开本工具。详情见本文件夹里的 README.txt。");
         return 2;
     }
     /* 外置环境做健康检查(旧完整包内置环境跳过, 保持启动速度) */
     if (envdir[0] && !env_healthy(pyw)) {
         fail_box(L"Python 环境不完整(界面库缺失或损坏)。\n\n"
-                 L"请重新运行环境包里的 安装环境.exe 修复(几秒钟, 不用重下助手包);\n"
+                 L"请重新运行环境包里的 InstallEnv.exe 修复(几秒钟, 不用重下助手包);\n"
                  L"若问题仍在, 重新下载最新环境包再运行一次。");
         return 3;
     }
