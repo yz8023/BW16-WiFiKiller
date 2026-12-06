@@ -30,7 +30,7 @@ Qt = QtCore.Qt
 OK_MARK = "All images are sent successfully"
 DLMODE_MARK = "Enter Uart Download Mode"
 NOAUTO_MARK = "Device not supports Auto Upload Mode"
-CH340_VID_PID = {(0x1A86, 0x7523), (0x1A86, 0x7522)}
+CH340_VID = 0x1A86   # WCH 全系(CH340/CH341/CH9102)
 
 
 class PortInfo:
@@ -50,7 +50,7 @@ def enumerate_ports() -> list[PortInfo]:
         for p in list_ports.comports():
             vid = getattr(p, "vid", None)
             pid = getattr(p, "pid", None)
-            ch = (vid, pid) in CH340_VID_PID
+            ch = (vid == CH340_VID)
             out.append(PortInfo(p.device, p.description or "", ch))
         # CH340 排前面
         out.sort(key=lambda x: (not x.ch340, x.name))
@@ -183,14 +183,60 @@ class Flasher(QtCore.QObject):
         QtCore.QTimer.singleShot(0, self.check_driver)
 
     # ---------------- 驱动 ----------------
+    def _ch341_driver_installed_win(self) -> bool:
+        """Windows: 查注册表判断 CH341SER 驱动是否安装过(与设备是否插着无关)。
+        两条线索任一命中即可: 1) 服务键 CH341SER/CH341; 2) 端口类 DriverDesc 含 CH340/CH341。"""
+        try:
+            import winreg
+            for svc in ("CH341SER", "CH341"):
+                try:
+                    winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                   "SYSTEM\\CurrentControlSet\\Services\\" + svc)
+                    return True
+                except OSError:
+                    pass
+            cls = r"SYSTEM\CurrentControlSet\Control\Class\{4D36E978-E325-11CE-BFC1-08002BE10309}"
+            try:
+                k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls)
+            except OSError:
+                return False
+            i = 0
+            try:
+                while True:
+                    try:
+                        sub = winreg.EnumKey(k, i)
+                    except OSError:
+                        break
+                    i += 1
+                    try:
+                        sk = winreg.OpenKey(k, sub)
+                        desc, _t = winreg.QueryValueEx(sk, "DriverDesc")
+                        winreg.CloseKey(sk)
+                        u = str(desc).upper()
+                        if "CH340" in u or "CH341" in u or "WCH" in u:
+                            winreg.CloseKey(k)
+                            return True
+                    except OSError:
+                        continue
+            finally:
+                try:
+                    winreg.CloseKey(k)
+                except Exception:
+                    pass
+            return False
+        except Exception:
+            return False
+
     def check_driver(self) -> int:
-        state = 0
-        for p in self.ports:
-            if p.ch340:
-                state = 3
-                break
-        if state == 0 and self.ports:
-            state = 1  # 有其它串口,驱动状态未知
+        # 状态语义: 3=已识别 CH340 串口(插着且可用) 1=驱动已安装·未插设备
+        #          0=未安装  2=设备异常
+        has_port = any(p.ch340 for p in self.ports)
+        if has_port:
+            state = 3
+        elif sys.platform == "win32":
+            state = 1 if self._ch341_driver_installed_win() else 0
+        else:
+            state = 1 if self.ports else 0   # 非 Windows 自测: 有串口就当已装
         self.driver_state.emit(state)
         return state
 

@@ -58,7 +58,7 @@ def run_selftest(app, ctx) -> int:
         _t.sleep(0.02)
 
     check("island 可见", island.isVisible())
-    check("页面数量=5", island.stack.count() == 5, f"count={island.stack.count()}")
+    check("页面数量=6", island.stack.count() == 6, f"count={island.stack.count()}")
 
     # 逐页截图
     shots = []

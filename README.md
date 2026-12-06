@@ -7,7 +7,7 @@
 
 ## 免安装版(推荐普通用户)
 
-到 [Releases](../../releases/latest) 下载 `BW16-WiFiKiller_v1.8.zip`:
+到 [Releases](../../releases/latest) 下载 `BW16-WiFiKiller_v1.8.1.zip`:
 
 1. 整个 zip 解压到任意文件夹(**整个文件夹一起**,exe 依赖旁边的 `runtime` 等)
 2. 双击 `BW16Flasher.exe` —— 灵动岛出现在屏幕顶部
@@ -41,6 +41,14 @@ Realtek 官方烧录引擎报"未知程序",选"允许"或将文件夹加入白�
 `runtime/` 后由 `build_tools/launcher.c` 编译的 `BW16Flasher.exe`(mingw-w64)
 启动。注意:PySide6 必须 **6.9.x** —— 6.10+ 的 `Qt6Core.dll` 引入系统不自带
 的 `icuuc.dll`,干净 Windows 上无法加载。
+
+## v1.8.1 变更
+
+- **驱动检测修复**: 改为查询 Windows 注册表(CH341SER 服务键 / 端口类 DriverDesc),
+  "已安装驱动但没插设备" 现在正确显示为 【已安装 · 插上设备即可使用】,不再误报"未安装"
+- CH340/CH341/CH9102(WCH 1A86 全系)统一识别
+- 新增【串口】页: 实时显示设备串口输出(115200), 为固件 v1.4 的按键测试模式
+  (KEY:UP/DOWN/OK/BACK 回显 + 上下交换设置)预留读取窗口
 
 ## 自测
 
