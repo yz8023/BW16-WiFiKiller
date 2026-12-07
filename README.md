@@ -83,6 +83,19 @@ Realtek 官方烧录引擎报"未知程序",选"允许"或将文件夹加入白�
 启动。注意:PySide6 必须 **6.9.x** —— 6.10+ 的 `Qt6Core.dll` 引入系统不自带
 的 `icuuc.dll`,干净 Windows 上无法加载。
 
+## v1.9.4 变更 / 固件 v1.8(网页批量攻击 + 攻击配置接口)
+
+用户指出旧后台缺:WiFi多选攻击、攻击配置方案、全能版网页内容太少、在线客户端应放WiFi列表。
+审计结论:固件引擎本就支持多目标批量攻击(信道分桶轮转)与强度三档/每周期帧数配置,
+缺的全是网页与接口层。固件 v1.8 补齐:
+- `POST /attack/batch`:JSON `{"targets":[{bssid,channel,name}…]}`(≤32)或 `all=1`(全选);
+  广播直接填 FF:FF:FF:FF:FF:FF;非阻塞执行器按信道轮转发送,与单目标 /attack/deauth 完全兼容;
+- `POST /api/attackcfg`:power=0..2(强度三档)、perdeauth=1..50(每周期帧数);
+- /api/overview 新增 deauth_batch(批量目标数);/stop 与菜单停止均清空批量列表;
+- 完整 API 合同见 webui_src/API_CONTRACT.md(供用户重写后台 HTML 时对接)。
+
+工具 v1.9.4:固件包 v1.8 双版本+v1.4 恢复备用;自测 67 项 Linux+wine 全链 PASS。
+
 ## v1.9.3 变更 / 固件 v1.7(修复"用了某些功能后热点消失不回来")
 
 **用户报告**: 有些功能用完之后设备热点直接没了, 再也不出现, 进不去后台只能重连/重启。
