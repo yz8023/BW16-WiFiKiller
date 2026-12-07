@@ -318,6 +318,9 @@ def run_selftest(app, ctx) -> int:
         check("管理密码默认Forinxy0", remote.ed_pass.text() == "Forinxy0", remote.ed_pass.text())
         _hn = str(getattr(home, "fw_name", None) and home.fw_name.text() or "")
         check("主页默认最新稳定版(v1.9)", "v1.9" in _hn and "v1.4" not in _hn, _hn)
+        _ser = next((island.stack.widget(i) for i in range(island.stack.count())
+                     if getattr(island.stack.widget(i), "key", "") == "serial"), None)
+        check("串口页扫描按键按钮", _ser is not None and hasattr(_ser, "btn_scankey"), "-")
         check("固件下拉含双镜像", remote.cb_bin.count() >= 2, remote.cb_bin.currentText())
         from bw16.pages.remote import AB_MAX_IMG
         from pathlib import Path as _P2

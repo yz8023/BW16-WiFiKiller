@@ -102,6 +102,7 @@ class Flasher(QtCore.QObject):
     # ---------------- 固件 ----------------
     FW_FEATURE_VER = {
         # 固件小版本 -> 新增内容摘要(显示在固件卡片)
+        "v1.9.1": "v1.9.1: 后台界面短按[返回]回菜单 + 串口扫描按键/任意指定(setkey) + 串口静音",
         "v1.9": "v1.9: 最终版 — 六页新后台/批量攻击/按键向导/信道恢复/OTA直推",
         "v1.8": "v1.8: 网页批量多选攻击(/attack/batch)+攻击配置(/api/attackcfg)",
         "v1.7": "v1.7: 修复攻击/扫描后热点消失不回来(信道恢复+扫描看门狗) — 推荐",
@@ -113,8 +114,10 @@ class Flasher(QtCore.QObject):
     }
 
     def _fw_version_of(self, name: str) -> str:
-        m = re.search(r"v(\d+)\.(\d+)", name.lower())
-        return f"v{m.group(1)}.{m.group(2)}" if m else ""
+        m = re.search(r"v(\d+)\.(\d+)(?:\.(\d+))?", name.lower())
+        if not m:
+            return ""
+        return f"v{m.group(1)}.{m.group(2)}" + (f".{m.group(3)}" if m.group(3) else "")
 
     def scan_bins(self):
         self.bins = []

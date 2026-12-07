@@ -208,12 +208,17 @@ class SerialPage(Page):
         crow.addWidget(self.btn_info)
         self.btn_reboot = PillButton("重启设备", height=26)
         crow.addWidget(self.btn_reboot)
+        self.btn_scankey = PillButton("扫描按键", height=26)
+        crow.addWidget(self.btn_scankey)
         crow.addStretch(1)
         lay.addLayout(crow)
         self.ctl_hint = WrapLabel(
             "向导用法: 点【按键对号向导】, 按提示逐个按下你想要当 上/下/确认/返回 的物理键"
-            "(每个键15秒内), 完成后自动保存断电生效。【启动WiFi热点】= 不用菜单直接开后台"
-            "(固件 v1.6 起开机也会自动开)。需固件 v1.6 及以上。", 11.5, level=2)
+            "(每个键15秒内), 完成后自动保存断电生效。【扫描按键】= 不管映射, 按住哪个物理键就打印"
+            "哪个引脚(SCAN: PAxx), 全按一遍就知道每个图标对应什么, 再用 setkey 指定, 例: setkey 上=PA13"
+            "(串口页直接发送即可, 立即生效)。【启动WiFi热点】= 不用菜单直接开后台"
+            "(固件 v1.6 起开机也会自动开; 在 192.168.1.1 界面短按[返回]键即回到功能菜单)。"
+            "需固件 v1.6 及以上, 扫描/指定需 v1.9.1 及以上。", 11.5, level=2)
         lay.addWidget(self.ctl_hint)
 
         hint = WrapLabel(
@@ -227,6 +232,9 @@ class SerialPage(Page):
         self.btn_webui.clicked.connect(lambda: self._cmd("webui", "启动WiFi热点命令已发送 — 设备屏幕/日志会显示 SSID 与密码"))
         self.btn_info.clicked.connect(lambda: self._cmd("info", "设备信息查询已发送"))
         self.btn_reboot.clicked.connect(lambda: self._cmd("reboot", "重启命令已发送"))
+        self.btn_scankey.clicked.connect(lambda: self._cmd("scankey",
+            "全引脚按键扫描已开 — 按住每个物理键, 下方会出现 SCAN: PAxx 行; 记下图标对应关系, "
+            "用 setkey 上=PAxx 指定; 再点一次或发送其它命令结束扫描"))
         ctx.flasher.ports_changed.connect(self._ports_changed)
         self.hub.line.connect(self.view.append_line)
         self.hub.sys_line.connect(self.view.append_line)
