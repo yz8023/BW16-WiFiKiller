@@ -61,7 +61,7 @@ struct SsidSet {
 
 // ===== 固件版本标识(串口开机横幅会打印,烧录助手据此识别固件) =====
 #define FW_NAME    "BW16-WiFiKiller"
-#define FW_VERSION "v1.9"
+#define FW_VERSION "v1.9.1"
 
 #if ENABLE_BLE
   #define FW_BUILD "FULL"
@@ -395,6 +395,9 @@ void saveSettings();
 void reinitKeys();
 void restoreApChannel();
 void webBatchDeauthClear();
+uint8_t pinNameToNum(const String& name);
+void scankeyToggle();
+void scankeyTick();
 int num = 0; // 添加全局变量声明
 
 // 首页分页起始索引（与攻击页相同的滚动效果）
@@ -6633,6 +6636,32 @@ void handleSerialCommand(const String& raw) {
     snprintf(g_adminPass, sizeof(g_adminPass), "%s", np.c_str());
     saveSettings();
     Serial.println("[Cmd] 管理密码已保存");
+  } else if (low == "scankey") {
+    scankeyToggle();
+  } else if (low.startsWith("setkey ")) {
+    // 用法: setkey 上=PA13  setkey 下=PA12  setkey 确认=PA14  setkey 返回=PB2
+    String rest = cmd.substring(7); rest.trim();
+    int eq = rest.indexOf('=');
+    if (eq < 0) { Serial.println("[Cmd] 用法: setkey 上=PA13 (可选: 上/下/确认/返回)"); return; }
+    String slot = rest.substring(0, eq); slot.trim();
+    String pinS = rest.substring(eq + 1); pinS.trim(); pinS.toUpperCase();
+    int idx = -1;
+    if (slot == "上") idx = 0;
+    else if (slot == "下") idx = 1;
+    else if (slot == "确认" || slot == "OK") idx = 2;
+    else if (slot == "返回" || slot == "BACK") idx = 3;
+    if (idx < 0) { Serial.println("[Cmd] 槽位必须是: 上 / 下 / 确认 / 返回"); return; }
+    uint8_t pin = pinNameToNum(pinS);
+    if (pin == 0xFF) {
+      Serial.println("[Cmd] 无法识别引脚 " + pinS + " — 可用: PA7 PA8 PA27 PA30 PB1 PB2 PB3 PA25 PA26 PA15 PA14 PA13 PA12");
+      return;
+    }
+    g_keyPins[idx] = pin;
+    reinitKeys();
+    saveSettings();
+    Serial.println("[Cmd] 已设置[" + slot + "]键 = " + pinS + " 并保存(立即生效, 断电不丢)");
+    Serial.println("[Cmd] 当前映射: 上=" + pinNameOf(g_keyPins[0]) + " 下=" + pinNameOf(g_keyPins[1])
+                   + " 确认=" + pinNameOf(g_keyPins[2]) + " 返回=" + pinNameOf(g_keyPins[3]));
   } else if (low.startsWith("autowifi ")) {
     String a = cmd.substring(9); a.trim(); a.toLowerCase();
     if (a == "on")  { g_apAutostart = true;  saveSettings(); Serial.println("[Cmd] autowifi=on 已保存"); }
@@ -6769,9 +6798,11 @@ void homeActionKeyTest() {
       u8g2_for_adafruit_gfx.print("按键测试(长按返回退出)");
       u8g2_for_adafruit_gfx.setFont(u8g2_font_ncenB10_tr);
       u8g2_for_adafruit_gfx.setCursor(8, 32);
-      u8g2_for_adafruit_gfx.print(String("UP:") + (up ? "ON " : "off") + "  DN:" + (dn ? "ON" : "off"));
+      u8g2_for_adafruit_gfx.print(String("UP:") + (up ? "ON " : "off") + " DN:" + (dn ? "ON" : "off")
+                                  + " (" + pinNameOf(g_keyPins[0]) + "/" + pinNameOf(g_keyPins[1]) + ")");
       u8g2_for_adafruit_gfx.setCursor(8, 48);
-      u8g2_for_adafruit_gfx.print(String("OK:") + (ok ? "ON " : "off") + "  BK:" + (bk ? "ON" : "off"));
+      u8g2_for_adafruit_gfx.print(String("OK:") + (ok ? "ON " : "off") + " BK:" + (bk ? "ON" : "off")
+                                  + " (" + pinNameOf(g_keyPins[2]) + "/" + pinNameOf(g_keyPins[3]) + ")");
       display.display();
     }
     prevUp = up; prevDn = dn; prevOk = ok; prevBk = bk;
@@ -6806,6 +6837,51 @@ void homeActionKeySwap() {
   g_rebootAt = millis() + 900;
   delay(400);
 }
+
+// ---- [v1.9.1] pinNameToNum: 引脚名→数字引脚号 ----
+uint8_t pinNameToNum(const String& name) {
+  static const char* const N[13] = {"PA7","PA8","PA27","PA30","PB1","PB2","PB3",
+                                    "PA25","PA26","PA15","PA14","PA13","PA12"};
+  for (int i = 0; i < 13; i++) if (name == N[i]) return (uint8_t)i;
+  return 0xFF;
+}
+
+// ---- [v1.9.1] scankey: 全引脚实时扫描(不管映射, 按住哪个键就报哪个引脚) ----
+// 用途: 检测这块板子上到底哪些按键可以识别到、各在哪个引脚; 再用 setkey 指定。
+// 说明: 数字引脚号为 BW16 variant 的 0..12; 名字见 KM_NAMES。
+static bool g_scankeyOn = false;
+
+void scankeyToggle() {
+  g_scankeyOn = !g_scankeyOn;
+  if (g_scankeyOn) {
+    Serial.println("[ScanKey] 全引脚扫描开 — 按住任意真实按键, 每个都会打印一行 SCAN:");
+    Serial.println("[ScanKey] 13 个可检测引脚: PA7 PA8 PA27 PA30 PB1 PB2 PB3 PA25 PA26 PA15 PA14 PA13 PA12");
+    Serial.println("[ScanKey] 对照你板子按键图标按一遍, 记下每个图标对应的 PAxx, 再用 setkey 指定, 例: setkey 上=PA13");
+    Serial.println("[ScanKey] 再输一次 scankey 结束扫描");
+    for (int i = 0; i < 13; i++) pinMode(KM_CANDS[i], INPUT_PULLUP);
+  } else {
+    Serial.println("[ScanKey] 扫描结束");
+  }
+}
+
+void scankeyTick() {
+  if (!g_scankeyOn) return;
+  static bool prevLow[13] = {false};
+  for (int i = 0; i < 13; i++) {
+    bool low = digitalRead(KM_CANDS[i]) == LOW;
+    if (low && !prevLow[i]) {
+      const char* func = "-";
+      if (KM_CANDS[i] == g_keyPins[0]) func = "当前[上]";
+      else if (KM_CANDS[i] == g_keyPins[1]) func = "当前[下]";
+      else if (KM_CANDS[i] == g_keyPins[2]) func = "当前[确认]";
+      else if (KM_CANDS[i] == g_keyPins[3]) func = "当前[返回]";
+      Serial.println(String("SCAN: ") + KM_NAMES[i] + " (D" + KM_CANDS[i] + ") 被按下  " + func);
+      delay(60);   // 简易消抖
+    }
+    prevLow[i] = low;
+  }
+}
+
 
 void setup() {
   // [v1.9] 串口最先初始化(v1.6.1 教训: Serial.begin 之前禁止任何串口输出,
@@ -7040,9 +7116,10 @@ static bool handleStandbyFaceLoop() {
 void loop() {
   unsigned long currentTime = millis();
 
-  // [v1.6] 串口控制台 + 按键对号向导
+  // [v1.6] 串口控制台 + 按键对号向导 + [v1.9.1]全引脚按键扫描
   serialConsoleTick();
   km_tick();
+  scankeyTick();
   // [v1.5] 配置保存后延迟重启(写扇区后复位生效)
   if (g_rebootAt && (long)(millis() - g_rebootAt) >= 0) {
     Serial.println("[Reboot] 重启以应用设置...");
@@ -7770,6 +7847,20 @@ void checkLongPressStop() {
       while (digitalRead(KEY_BACK_PIN()) == LOW) { delay(10); }
     }
   } else {
+    // [v1.9.1] WebUI 模式下"短按返回"= 停止全部并退出后台, 回到功能菜单
+    // (修"开机自动进入192.168.1.1界面后按键无效": 短按出菜单, 长按1.2s急停, 双通道)
+    if (wasPressed && web_ui_active && !g_kmActive &&
+        (millis() - pressStart) < 1150UL) {
+      Serial.println("[WebUI] 短按返回 — 停止全部任务并退出后台, 返回功能菜单");
+      Serial.println("[KeyHint] 重进后台: 菜单选 启动[Web UI]; 串口输 keymap 可对号按键");
+      webStopEverything();
+      webBatchDeauthClear();
+      forceCleanupWebUI();
+      restoreApChannel();
+      wasPressed = false;
+      pressStart = 0;
+      return;
+    }
     wasPressed = false;
   }
 }
@@ -7942,7 +8033,7 @@ void startWebUI() {
     // 显示运行状态（按需求格式，SSID/密码居中或滚动）
     display.clearDisplay();
     {
-      const char* line1 = "192.168.1.1";
+      const char* line1 = "192.168.1.1 [短按返回=菜单]";
       int w1 = u8g2_for_adafruit_gfx.getUTF8Width(line1);
       int x1 = (display.width() - w1) / 2; if (x1 < 0) x1 = 0;
       u8g2_for_adafruit_gfx.setCursor(x1, 10);
