@@ -593,18 +593,27 @@ class HomePage(Page):
             self.fw_hint.setText(f"已导入第三方固件: {b['info']}")
             return
         want_std = self.seg.index == 0
-        fl.sel_bin = 0
-        for i, b in enumerate(fl.bins):
-            if not b["std"]:
-                continue
-            low = b["name"].lower()
-            if ("stable" in low) == want_std:
-                fl.sel_bin = i
-                break
+        # [v1.9.6] 同类多版本默认选最新(修复: 主页总显示 stable_v1.4 而看不到 v1.9 —
+        # 旧逻辑 break 在第一个匹配, 字母序 v1.4 排在 v1.9 前)
+        import re as _re
+        matches = [(i2, b) for i2, b in enumerate(fl.bins)
+                   if b["std"] and (("stable" in b["name"].lower()) == want_std)]
+
+        def _vkey(pair):
+            m = _re.search(r"v(\d+)\.(\d+)(?:\.(\d+))?", pair[1]["name"].lower())
+            return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+        matches.sort(key=_vkey, reverse=True)
+        fl.sel_bin = matches[0][0] if matches else 0
         if not fl.bins:
             self.fw_name.setText("(没有固件 — 点右上角导入 .bin)")
         else:
             b = fl.bins[fl.sel_bin]
+            info = b["info"]
+            if len(matches) > 1:
+                self.fw_hint.setText(f"同类共{len(matches)}个版本, 默认最新 — 旧版可在【远程】页下拉选择")
+            else:
+                self.fw_hint.setText("点击卡片展开: 两版功能对比 + Web后台样式预览 ▾")
             self.fw_name.setText(f"▶ {b['name']}  ({b['size']})")
 
     def _seg_changed(self, i):
