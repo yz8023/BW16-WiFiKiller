@@ -61,7 +61,7 @@ struct SsidSet {
 
 // ===== 固件版本标识(串口开机横幅会打印,烧录助手据此识别固件) =====
 #define FW_NAME    "BW16-WiFiKiller"
-#define FW_VERSION "v1.9.1"
+#define FW_VERSION "v1.9.2"
 
 #if ENABLE_BLE
   #define FW_BUILD "FULL"
@@ -7378,18 +7378,15 @@ void loop() {
   // 快速抓包完成后的Web服务模式
   if (quick_capture_completed && web_server_active) {
     // 处理Web客户端 - 优化连接处理
-    unsigned long currentTime = millis();
-    if (currentTime - last_web_check >= 100) { // 减少检查间隔提高响应速度
-      last_web_check = currentTime;
-      
+    unsigned long currentTime = millis(); // [v1.9.2] 收下全部已到达连接(原每100ms只收一个)
+    for (int acc = 0; acc < 8; acc++) {
       WiFiClient client = web_server.available();
-      if (client) {
-        // 设置客户端超时
-        client.setTimeout(5000);
-        Serial.println("[QuickCapture] Web client connected");
-        handleWebClient(client);
-        client.stop(); // 立即关闭连接，避免连接堆积
-      }
+      if (!client) break;
+      // 设置客户端超时
+      client.setTimeout(5000);
+      Serial.println("[QuickCapture] Web client connected");
+      handleWebClient(client);
+      client.stop(); // 立即关闭连接，避免连接堆积
     }
     
     // DNS服务器自动处理请求，无需手动调用
@@ -8581,15 +8578,13 @@ void handleWebUI() {
     return;
   }
   
-  // 处理Web客户端
+  // 处理Web客户端 —— [v1.9.2] 每次循环把已到达的连接全部收下并立刻处理:
+  // 不再每100ms只收一个(手机浏览器会同时开3~6条连接, 旧的收法让后面的连接排队/被内核丢弃)
   unsigned long currentTime = millis();
-  if (currentTime - last_web_check >= WEB_CHECK_INTERVAL) {
-    last_web_check = currentTime;
-    
+  for (int acc = 0; acc < 8; acc++) {
     WiFiClient client = web_server.available();
-    if (client) {
-      handleWebClient(client);
-    }
+    if (!client) break;
+    handleWebClient(client);
   }
   
   // 执行自定义SSID信标攻击（非阻塞）
@@ -8850,24 +8845,31 @@ static String qparam(const String& path, const String& key) {
 }
 
 void handleWebClient(WiFiClient& client) {
+  // [v1.9.2] 重写读请求逻辑:
+  // ①读到什么就把接收缓冲一次性排空(旧代码每循环只读1字节还delay(1), 400字节头要磨半秒);
+  // ②首字节等待窗口 2秒 -> 800毫秒。手机浏览器常"预连接"(先建TCP暂不发数据),
+  //   旧代码对这种空连接傻等2秒, 期间整个后台循环被卡死, 其它请求全部饿死,
+  //   浏览器端表现为 net::ERR_EMPTY_RESPONSE / 后台时好时坏。
+  // ③空连接立刻礼貌关闭, 不再占住服务器。
   String request = "";
-  unsigned long timeout = millis() + 2000; // 减少到2秒超时
-  
-  // 读取HTTP请求头
-  while (client.connected() && millis() < timeout) {
-    if (client.available()) {
+  unsigned long t0 = millis();
+  bool haveReq = false;
+  while (client.connected() && (millis() - t0) < 800) {
+    int got = 0;
+    while (client.available()) {
       char c = client.read();
       request += c;
-      if (request.endsWith("\r\n\r\n")) {
-        break;
-      }
+      got++;
+      if (request.endsWith("\r\n\r\n")) { haveReq = true; break; }
     }
-    delay(1);
+    if (haveReq) break;
+    if (got == 0) delay(2);
   }
   
-  // 如果请求为空或超时，直接返回
-  if (request.length() == 0) {
-    Serial.println("[WebClient] Empty request or timeout");
+  // 没等到完整请求(预连接/空闲/残包): 立即关闭, 不阻塞后台
+  if (!haveReq) {
+    if (request.length() > 0) Serial.println("[WebClient] Header timeout (partial)");
+    client.stop();
     return;
   }
   
