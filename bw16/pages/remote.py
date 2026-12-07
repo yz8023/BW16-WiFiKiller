@@ -232,13 +232,13 @@ class RemotePage(Page):
 
         def _cfg():
             try:
-                return _http(base + "/api/config", timeout=6)
+                return _http(base + "/api/config", timeout=8)
             except Exception:
                 return None          # v1.4 及以前没有 /api/config, 不算失败
 
         self._start("detect", lambda: {
             "ok": True,
-            "status": _http(base + "/ota/status", timeout=6),
+            "status": _http(base + "/ota/status", timeout=8),
             "config": _cfg(),
         })
 
@@ -324,7 +324,8 @@ class RemotePage(Page):
                         self.log("[远程] ⚠ 设备固件低于 v1.5 — OTA推送可用, 但热点/管理密码设置需先刷 v1.5")
             else:
                 self.st.setText("× 连不上后台 — 确认电脑已连上设备热点(不是路由器 WiFi), "
-                                "地址 192.168.1.1, 然后重试。")
+                                "地址 192.168.1.1, 然后重试。若反复失败: v1.9.2 以前的固件后台同时只能服务一条连接, "
+                                "建议先用 USB 刷 v1.9.2 稳定版。")
                 self.log("[远程] 连接失败: " + msg)
         elif kind == "push":
             if ok:
