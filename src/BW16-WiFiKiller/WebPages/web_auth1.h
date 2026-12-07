@@ -1,3 +1,8 @@
+#ifndef WEB_AUTH1_PAGE_H
+#define WEB_AUTH1_PAGE_H
+
+// 现代化简约身份认证页面
+const char WEB_AUTH1_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
@@ -70,3 +75,6 @@
     </script>
   </body>
   </html>
+)rawliteral";
+
+#endif

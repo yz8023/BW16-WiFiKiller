@@ -1,3 +1,8 @@
+#ifndef WEB_AUTH2_PAGE_H
+#define WEB_AUTH2_PAGE_H
+
+// 仿老式路由器身份验证页面
+const char WEB_AUTH2_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
@@ -91,3 +96,8 @@
   </script>
 </body>
 </html>
+)rawliteral";
+
+#endif
+
+
