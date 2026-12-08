@@ -236,7 +236,7 @@ class SerialPage(Page):
             "全引脚按键扫描已开 — 按住每个物理键, 下方会出现 SCAN: PAxx 行; 记下图标对应关系, "
             "用 setkey 上=PAxx 指定; 再点一次或发送其它命令结束扫描"))
         ctx.flasher.ports_changed.connect(self._ports_changed)
-        self.hub.line.connect(self.view.append_line)
+        self.hub.line.connect(self._on_dev_line)
         self.hub.sys_line.connect(self.view.append_line)
         self.hub.state_changed.connect(self._state)
         self._ports_changed(ctx.flasher.ports, ctx.flasher.sel_port)
@@ -272,6 +272,19 @@ class SerialPage(Page):
             self.view.append_line("[提示] 没有串口 — 插上设备后点主页【刷新】")
             return
         self.hub.start(fl.ports[fl.sel_port].name)
+
+    def _on_dev_line(self, text: str):
+        """[v1.9.9] 识别设备开机横幅 BW16-WiFiKiller vX [Y], 明确显示设备上实际运行的固件版本。
+        防止"以为刷了新版其实还在跑旧版"(v1.9.3 用户实际案例)。"""
+        import re as _re
+        m = _re.search(r"BW16-WiFiKiller\s+(v[0-9][\w.]*)\s*\[([^\]]+)\]", text)
+        if m:
+            ver, build = m.group(1), m.group(2)
+            tag = "稳定版" if "STABLE" in build.upper() else ("全能版" if "FULL" in build.upper() else build)
+            self.view.append_line(f"━━━ 设备实际固件: {ver} ({tag}) ━━━")
+            if ver < "v1.9.3":
+                self.view.append_line("[提示] 这不是最新版 — v1.9.3 修了后台连接不稳/开机直进菜单/按键扫描增强, 建议回主页重刷最新稳定版")
+        self.view.append_line(text)
 
     def _cmd(self, cmd: str, note: str):
         """发送串口命令到设备; 未监听时自动开始监听再发(约0.5秒)。"""

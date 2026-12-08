@@ -321,6 +321,9 @@ def run_selftest(app, ctx) -> int:
         _ser = next((island.stack.widget(i) for i in range(island.stack.count())
                      if getattr(island.stack.widget(i), "key", "") == "serial"), None)
         check("串口页扫描按键按钮", _ser is not None and hasattr(_ser, "btn_scankey"), "-")
+        import re as _re
+        _m = _re.search(r"BW16-WiFiKiller\s+(v[0-9][\w.]*)\s*\[([^\]]+)\]", " BW16-WiFiKiller v1.9 [STABLE]")
+        check("串口页固件横幅识别", _m is not None and _m.group(1) == "v1.9", "-")
         check("固件下拉含双镜像", remote.cb_bin.count() >= 2, remote.cb_bin.currentText())
         from bw16.pages.remote import AB_MAX_IMG
         from pathlib import Path as _P2

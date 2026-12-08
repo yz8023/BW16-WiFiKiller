@@ -61,7 +61,7 @@ struct SsidSet {
 
 // ===== 固件版本标识(串口开机横幅会打印,烧录助手据此识别固件) =====
 #define FW_NAME    "BW16-WiFiKiller"
-#define FW_VERSION "v1.9.2"
+#define FW_VERSION "v1.9.3"
 
 #if ENABLE_BLE
   #define FW_BUILD "FULL"
@@ -186,6 +186,8 @@ void drawWebTestInfo();
 void drawWebTestPasswords();
 void drawWebTestStatus();
 void handleWebTestClient(WiFiClient& client);
+void startBgWeb();            // [v1.9.3] 开机后台启动热点+Web, 屏幕进主菜单
+void webuiBackgroundTick();   // [v1.9.3] 菜单模式下并行服务网页后台
 void sendWebTestPage(WiFiClient& client);
 
 // ===== UI Modal Forward Declaration =====
@@ -439,6 +441,7 @@ const int HOME_RECT_HEIGHT = 18; // 增加矩形高度
 
 // Web UI相关变量
 bool web_ui_active = false;
+bool g_bgWebActive = false;   // [v1.9.3] 后台Web模式: 热点+网页服务在后台跑, 屏幕留在主菜单
 bool web_test_active = false;
 bool web_server_active = false;
 // ===== Web后台扩展状态 =====
@@ -6851,34 +6854,56 @@ uint8_t pinNameToNum(const String& name) {
 // 说明: 数字引脚号为 BW16 variant 的 0..12; 名字见 KM_NAMES。
 static bool g_scankeyOn = false;
 
+static bool g_scanPullUpPass = true;    // [v1.9.3] true=上拉轮(抓按下接地的键), false=悬空轮(抓按下接电源的键)
+static bool g_scanIdle[13] = {false};   // 每个引脚的空闲电平(true=高)
+
 void scankeyToggle() {
   g_scankeyOn = !g_scankeyOn;
   if (g_scankeyOn) {
+    g_scanPullUpPass = true;
     Serial.println("[ScanKey] 全引脚扫描开 — 按住任意真实按键, 每个都会打印一行 SCAN:");
     Serial.println("[ScanKey] 13 个可检测引脚: PA7 PA8 PA27 PA30 PB1 PB2 PB3 PA25 PA26 PA15 PA14 PA13 PA12");
-    Serial.println("[ScanKey] 对照你板子按键图标按一遍, 记下每个图标对应的 PAxx, 再用 setkey 指定, 例: setkey 上=PA13");
+    Serial.println("[ScanKey] 自动轮换两种检测: 按下=接地 和 按下=接电源(有的板子按键是拉高的, 旧扫描抓不到)");
+    Serial.println("[ScanKey] 对照板子按键图标按一遍(每个键多按一会儿, 等两种方式各扫到一次), 记下图标对应的 PAxx, 再用 setkey 指定, 例: setkey 上=PA13");
     Serial.println("[ScanKey] 再输一次 scankey 结束扫描");
     for (int i = 0; i < 13; i++) pinMode(KM_CANDS[i], INPUT_PULLUP);
+    delay(5);
+    for (int i = 0; i < 13; i++) g_scanIdle[i] = (digitalRead(KM_CANDS[i]) == HIGH);
   } else {
     Serial.println("[ScanKey] 扫描结束");
+    reinitKeys();   // 恢复正式按键映射的上拉配置
   }
 }
 
 void scankeyTick() {
   if (!g_scankeyOn) return;
-  static bool prevLow[13] = {false};
+  static unsigned long lastFlip = 0;
+  static bool prevDiff[13] = {false};
+  // [v1.9.3] 每 400ms 轮换 上拉/悬空 两种检测方式; 悬空轮用来抓"按下=拉到电源"的按键
+  if (millis() - lastFlip >= 400) {
+    lastFlip = millis();
+    g_scanPullUpPass = !g_scanPullUpPass;
+    for (int i = 0; i < 13; i++) {
+      pinMode(KM_CANDS[i], g_scanPullUpPass ? INPUT_PULLUP : INPUT);
+      delayMicroseconds(60);
+      g_scanIdle[i] = (digitalRead(KM_CANDS[i]) == HIGH);
+    }
+    return;
+  }
   for (int i = 0; i < 13; i++) {
-    bool low = digitalRead(KM_CANDS[i]) == LOW;
-    if (low && !prevLow[i]) {
+    bool nowHigh = digitalRead(KM_CANDS[i]) == HIGH;
+    bool diff = (nowHigh != g_scanIdle[i]);
+    if (diff && !prevDiff[i]) {
       const char* func = "-";
       if (KM_CANDS[i] == g_keyPins[0]) func = "当前[上]";
       else if (KM_CANDS[i] == g_keyPins[1]) func = "当前[下]";
       else if (KM_CANDS[i] == g_keyPins[2]) func = "当前[确认]";
       else if (KM_CANDS[i] == g_keyPins[3]) func = "当前[返回]";
-      Serial.println(String("SCAN: ") + KM_NAMES[i] + " (D" + KM_CANDS[i] + ") 被按下  " + func);
-      delay(60);   // 简易消抖
+      Serial.println(String("SCAN: ") + KM_NAMES[i] + " (D" + KM_CANDS[i] + ") " +
+                     (g_scanPullUpPass ? "按下=拉低" : "按下=拉高") + "  " + func);
+      delay(40);   // 简易消抖
     }
-    prevLow[i] = low;
+    prevDiff[i] = diff;
   }
 }
 
@@ -6934,7 +6959,7 @@ void setup() {
   
   Serial.println("启动AP模式...");
   String channelStr = String(current_channel);
-  if (WiFi.apbegin(ssid, pass, (char *)channelStr.c_str())) {
+  if (WiFi.apbegin(g_apSsid, g_apPass, (char *)channelStr.c_str())) {  // [v1.9.3] 用配置的热点名(原 ssid/pass 空串会报 "Error: SSID can't be empty")
     Serial.println("AP模式启动成功");
   } else {
     Serial.println("AP模式启动失败");
@@ -6959,8 +6984,9 @@ void setup() {
 
   // [v1.6] 开机自动开热点(不依赖按键/菜单; 设置扇区 autostart 可关)
   if (g_apAutostart) {
-    Serial.println("[Boot] autowifi=on -> startWebUI()");
-    startWebUI();
+    // [v1.9.3] 开机直进主菜单: 热点+后台Web在后台启动, 屏幕不再停在WebUI信息页
+    Serial.println("[Boot] autowifi=on -> startBgWeb() (后台启动Web, 屏幕进主菜单)");
+    startBgWeb();
   }
 }
 
@@ -7401,6 +7427,11 @@ void loop() {
   }
   // 连接干扰运行时无独立状态机，进入功能内自循环直到用户停止
   
+  // [v1.9.3] 后台Web并行服务(开机自动热点): 菜单照常显示, 网页后台照常可用
+  if (g_bgWebActive) {
+    webuiBackgroundTick();
+  }
+  
   // 首页菜单显示 - 与攻击页完全一致的逻辑
   if (menustate >= 0 && menustate < HOME_MAX_ITEMS) {
     drawHomeMenu();
@@ -7692,7 +7723,7 @@ void showPhishingStatus(const String& line1, const String& line2, int delayMs = 
 void restartOriginalAP() {
   Serial.println("重新启动原有AP模式...");
   String channelStr = String(current_channel);
-  if (WiFi.apbegin(ssid, pass, (char *)channelStr.c_str())) {
+  if (WiFi.apbegin(g_apSsid, g_apPass, (char *)channelStr.c_str())) {  // [v1.9.3] 用配置的热点名(原 ssid/pass 空串会报 "Error: SSID can't be empty")
     Serial.println("原有AP模式启动成功");
   } else {
     Serial.println("原有AP模式启动失败");
@@ -8095,8 +8126,90 @@ void startWebUI() {
 }
 
 // 停止Web UI
+// ---- [v1.9.3] 开机后台Web: 热点+网页服务直接在后台启动, 不切屏不抢屏, 屏幕照常进主菜单 ----
+void startBgWeb() {
+  if (web_ui_active || web_server_active || dns_server_active) {
+    Serial.println("[BgWeb] 检测到残留Web进程, 强制清理...");
+    forceCleanupWebUI();
+    delay(300);
+  }
+  Serial.println("[BgWeb] 启动后台AP+Web服务...");
+  stopWebServer();
+  stopDNSServer();
+  disconnectWiFi();
+  cleanupClients();
+  resetWiFiModule();
+  char channel_str[4];
+  sprintf(channel_str, "%d", WEB_UI_CHANNEL);
+  if (!WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0)) {
+    WiFi.apbegin((char *)WEB_UI_SSID, (char *)WEB_UI_PASSWORD, channel_str, 0);
+  }
+  IPAddress apIp;
+  unsigned long t0 = millis();
+  do { apIp = WiFi.localIP(); delay(50); } while (apIp[0] == 0 && millis() - t0 < 3000);
+  startWebUIServices(apIp);
+  web_ui_active = false;      // 关键: 不进入WebUI屏幕模式, 留在主菜单
+  g_bgWebActive = true;
+  g_webUILocked = true;
+  startWebUILED();
+  Serial.print("[BgWeb] 后台已就绪: SSID=");
+  Serial.print(WEB_UI_SSID);
+  Serial.print("  IP=");
+  Serial.print(apIp);
+  Serial.println("  — 屏幕显示主菜单, 手机连热点即可开后台");
+}
+
+// ---- [v1.9.3] 菜单模式下的网页后台并行服务 ----
+void webuiBackgroundTick() {
+  if (g_webScanPending && g_scanDone && !g_webScanWentSta) {
+    g_webScanPending = false;
+  }
+  if (g_webScanPending && g_webScanWentSta &&
+      (g_scanDone || (millis() - g_webScanStartMs > 25000UL))) {
+    wifi_off(); delay(200); wifi_on(RTW_MODE_AP); delay(300);
+    {
+      char channel_str[4];
+      sprintf(channel_str, "%d", WEB_UI_CHANNEL);
+      WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0);
+    }
+    {
+      IPAddress apIp; unsigned long t0 = millis();
+      do { apIp = WiFi.localIP(); delay(50); } while (apIp[0] == 0 && millis() - t0 < 2000);
+      startWebUIServices(apIp);
+      web_ui_active = false;
+      g_bgWebActive = true;
+    }
+    bool timedOut = !g_scanDone;
+    g_webScanPending = false;
+    g_webScanWentSta = false;
+    Serial.println(timedOut ? "[BgWeb] 扫描超时(25s)，已恢复AP"
+                            : "[BgWeb] 扫描完成，AP已恢复");
+  }
+  if (readyToSniff && !sniffer_active) {
+    deauthAndSniff();
+  }
+  if (sniffer_active) {
+    deauthAndSniff_update();
+  }
+  if (g_webDeauthActive) {
+    executeWebDeauth();
+  }
+  if (beaconAttackRunning) {
+    executeCustomBeaconFromWeb();
+  }
+#if ENABLE_BLE
+  executeWebBle();
+#endif
+  for (int acc = 0; acc < 8; acc++) {
+    WiFiClient client = web_server.available();
+    if (!client) break;
+    handleWebClient(client);
+  }
+}
+
 void stopWebUI() {
-  if (web_ui_active) {
+  if (web_ui_active || g_bgWebActive) {   // [v1.9.3] 也响应后台Web模式
+    g_bgWebActive = false;
     Serial.println("=== 关闭WebUI ===");
     
     // 使用通用函数停止服务
